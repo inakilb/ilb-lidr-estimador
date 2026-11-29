@@ -18,6 +18,7 @@ from app.services.llm_service import (
 from helpers import FAKE_ANTHROPIC_KEY
 
 URL = "/api/v1/estimate"
+VALID_TRANSCRIPTION = "Necesitamos una web corporativa con blog, formulario y área de clientes."
 RESULT = EstimationResult(
     estimation="## Estimación: X",
     model="claude-haiku-4-5",
@@ -51,7 +52,7 @@ def service(monkeypatch):
 def test_success_returns_course_fields_and_extras(api_client, service):
     calls = service()
     response = api_client.post(
-        URL, json={"transcription": "  Necesitamos una web.  ", "extra": "ignored"}
+        URL, json={"transcription": f"  {VALID_TRANSCRIPTION}  ", "extra": "ignored"}
     )
     assert response.status_code == 200
     body = response.json()
@@ -77,7 +78,7 @@ def test_success_returns_course_fields_and_extras(api_client, service):
     assert body["estimated_cost_usd"] == 0.0049
     generated_at = datetime.fromisoformat(body["generated_at"])
     assert generated_at.utcoffset().total_seconds() == 0
-    assert calls[0][0] == "Necesitamos una web."  # trimmed
+    assert calls[0][0] == VALID_TRANSCRIPTION  # trimmed
     assert calls[0][1] is api_client.settings  # overridden settings reach the service
 
 
@@ -96,6 +97,26 @@ def test_invalid_request_is_422_without_calling_the_service(api_client, service,
     calls = service()
     assert api_client.post(URL, json=body).status_code == 422
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "transcription",
+    ["x" * 49, "   " + "x" * 49 + "   "],
+    ids=["49-chars", "49-chars-padded"],
+)
+def test_too_short_is_422_with_minimum_in_message(api_client, service, transcription):
+    calls = service()
+    response = api_client.post(URL, json={"transcription": transcription})
+    assert response.status_code == 422
+    assert "at least 50 characters" in response.text
+    assert calls == []
+
+
+def test_minimum_length_accepted_and_trimmed(api_client, service):
+    calls = service()
+    response = api_client.post(URL, json={"transcription": "  " + "y" * 50 + "  "})
+    assert response.status_code == 200
+    assert calls[0][0] == "y" * 50
 
 
 def test_max_length_accepted(api_client, service):
@@ -140,7 +161,7 @@ def test_max_length_accepted(api_client, service):
 )
 def test_service_errors_mapped_to_http(api_client, service, error, status, retry_after):
     service(error)
-    response = api_client.post(URL, json={"transcription": "algo"})
+    response = api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION})
     assert response.status_code == status
     assert response.json()["detail"] == str(error)
     assert response.headers.get("retry-after") == retry_after
@@ -167,7 +188,7 @@ def test_invalid_configuration_is_500_without_secrets(monkeypatch, service, brok
     service()
     monkeypatch.setattr(est, "get_settings", broken)
     with TestClient(app) as client:
-        response = client.post(URL, json={"transcription": "algo"})
+        response = client.post(URL, json={"transcription": VALID_TRANSCRIPTION})
     assert response.status_code == 500
     assert response.json()["detail"].startswith("Service misconfigured:")
     assert "SECRET-VALUE" not in response.text and FAKE_ANTHROPIC_KEY not in response.text

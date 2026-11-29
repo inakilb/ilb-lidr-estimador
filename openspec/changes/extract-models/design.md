@@ -59,7 +59,8 @@
 
 - **Minimum length of 50 characters, after trimming** (`MIN_TRANSCRIPTION_CHARS = 50` in the schema module, next to `MAX_TRANSCRIPTION_CHARS`).
   - Same number as the course's `session_2` (`min_length=50`), but measured on the trimmed text, because surrounding spaces shouldn't help a request pass. The check runs in the existing `field_validator`, which already trims, and it raises "transcription must be at least 50 characters (after trimming)".
-  - `Field(min_length=MIN_TRANSCRIPTION_CHARS)` also documents the limit in OpenAPI and Swagger. Pydantic applies it to the raw value before the validator, so it rejects short raw input early. The validator then applies the real rule to the trimmed text.
+  - The limit is **documented** in OpenAPI and Swagger with `json_schema_extra={"minLength": MIN_TRANSCRIPTION_CHARS}`, and the field keeps `min_length=1`.
+  - First implemented as `Field(min_length=50)`, but Pydantic checks that on the **raw** value before the validator. A blank `"   "` then got the generic "at least 50 characters" instead of "must not be empty", and 49 raw characters got a different message than 49 padded with spaces. Enforcing the rule only in the validator gives one message per case.
   - The old "empty or whitespace-only" rule is now a special case of the minimum. The separate empty-check message stays, so a blank input still gets the clearer error.
   - The rule lives only in the HTTP schema. `llm_service.build_user_message` keeps rejecting only empty input: the service is a library function, and its spec doesn't ask for a minimum.
   - Alternative: make the minimum configurable through settings. Rejected: the course uses a fixed value, and it is one constant.

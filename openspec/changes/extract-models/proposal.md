@@ -38,5 +38,5 @@ This is the third improvement from the branch comparison. It is a refactor plus 
 - New: `app/schemas/__init__.py`, `app/schemas/estimation.py`, `app/model_catalog.py`, `tests/test_model_catalog.py`.
 - Changed: `app/routers/estimations.py`, `app/config.py`, `app/services/llm_service.py`, `tests/test_transcripciones.py`, README.md, CLAUDE.md.
 - The course's required paths are all kept. The new modules are additions, like `session_2`'s `schemas/`.
-- No new dependencies. The OpenAPI schema (`/openapi.json`) must stay identical apart from `minLength` on `transcription` (1 becomes 50).
+- No new dependencies. The OpenAPI schema (`/openapi.json`) must stay identical apart from the `transcription` field: `minLength` 1 becomes 50, and its description states the minimum.
 - README: the request and error-code descriptions mention the 50-character minimum.

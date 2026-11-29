@@ -1,0 +1,103 @@
+"""Pydantic models of the HTTP API: the estimation request and response.
+
+Used by `app.routers.estimations`; kept apart from the routing code (as in the course's
+`session_2` branch) so the HTTP contract lives in one place.
+"""
+
+from datetime import UTC, datetime
+
+from pydantic import BaseModel, Field, field_validator
+
+from app.services.llm_service import EstimationResult
+
+# Same minimum as the course (session_2), counted after trimming surrounding whitespace.
+MIN_TRANSCRIPTION_CHARS = 50
+MAX_TRANSCRIPTION_CHARS = 50_000
+
+EXAMPLE_TRANSCRIPTION = (
+    "En la reunión con el equipo de marketing, el cliente explicó que necesita una landing "
+    "page con formulario de contacto, integración con su CRM actual (HubSpot), y una sección "
+    "de blog con editor WYSIWYG. El plazo ideal sería tenerlo listo en 4 semanas. El diseño "
+    "ya existe en Figma."
+)
+
+
+# --------------------------------------------------------------------------- schemas
+
+
+class EstimationRequest(BaseModel):
+    """Meeting transcription to estimate."""
+
+    transcription: str = Field(
+        min_length=1,
+        max_length=MAX_TRANSCRIPTION_CHARS,
+        description=(
+            "Transcription (or summary) of the meeting with the client: at least "
+            f"{MIN_TRANSCRIPTION_CHARS} characters after trimming surrounding whitespace."
+        ),
+        examples=[EXAMPLE_TRANSCRIPTION],
+        # The minimum is enforced after trimming (validator below); this only documents it.
+        json_schema_extra={"minLength": MIN_TRANSCRIPTION_CHARS},
+    )
+
+    @field_validator("transcription")
+    @classmethod
+    def _strip_and_require_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("transcription must not be empty or whitespace only")
+        if len(value) < MIN_TRANSCRIPTION_CHARS:
+            raise ValueError(
+                f"transcription must be at least {MIN_TRANSCRIPTION_CHARS} characters "
+                "(after trimming)"
+            )
+        return value
+
+
+class TokenUsage(BaseModel):
+    """Token usage of the LLM call."""
+
+    input_tokens: int = Field(description="Uncached input tokens.")
+    output_tokens: int = Field(description="Output tokens, including any reasoning tokens.")
+    cache_read_input_tokens: int = Field(description="Input tokens read from the prompt cache.")
+    cache_creation_input_tokens: int = Field(
+        description="Input tokens written to the prompt cache."
+    )
+
+
+class EstimationResponse(BaseModel):
+    """Generated estimation plus metadata of the LLM call."""
+
+    estimation: str = Field(description="The estimation in Markdown (in Spanish).")
+    model: str = Field(
+        description="Model that generated the estimation.", examples=["claude-haiku-4-5"]
+    )
+    provider: str = Field(description="LLM provider.", examples=["anthropic"])
+    usage: TokenUsage
+    estimated_cost_usd: float | None = Field(
+        description="Estimated cost of the call at list prices; null if the model's price is unknown."
+    )
+    generated_at: datetime = Field(description="When the estimation was generated (UTC).")
+
+    @classmethod
+    def from_result(cls, result: EstimationResult) -> "EstimationResponse":
+        """Build the HTTP response from the service result."""
+        return cls(
+            estimation=result.estimation,
+            model=result.model,
+            provider=result.provider,
+            usage=TokenUsage(
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
+                cache_read_input_tokens=result.cache_read_input_tokens,
+                cache_creation_input_tokens=result.cache_creation_input_tokens,
+            ),
+            estimated_cost_usd=result.estimated_cost_usd,
+            generated_at=datetime.now(UTC),
+        )
+
+
+class ErrorResponse(BaseModel):
+    """Error body returned by FastAPI's HTTPException."""
+
+    detail: str

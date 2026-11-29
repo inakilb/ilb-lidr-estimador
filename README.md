@@ -24,9 +24,13 @@ app/
 ├── __init__.py
 ├── main.py              # App FastAPI, GET /health, router con prefijo /api/v1
 ├── config.py            # Configuración cargada desde .env
+├── model_catalog.py     # Catálogo de modelos LLM: proveedor, precios y opciones por modelo
 ├── routers/
 │   ├── __init__.py
 │   └── estimations.py   # POST /api/v1/estimate
+├── schemas/
+│   ├── __init__.py
+│   └── estimation.py    # Modelos Pydantic de la petición y la respuesta
 ├── services/
 │   ├── __init__.py
 │   └── llm_service.py   # Construcción del prompt y llamada al LLM
@@ -168,10 +172,11 @@ Los tres primeros vienen del material del curso, corregidos. Todos siguen las mi
 - **Deja `LLM_MODEL` vacío** en `.env` para que el modelo siga al proveedor (`claude-haiku-4-5` o `gpt-4o-mini`). Si `LLM_MODEL` es un modelo del otro proveedor (por ejemplo `claude-haiku-4-5` con `LLM_PROVIDER=openai`), la configuración falla al arrancar con un error que lo indica.
 - **Sin crédito.** Si la cuenta del proveedor no tiene crédito, el servicio lo indica con un error claro ("no credits") y no lo reintenta como si fuera un límite de peticiones.
 
+- **Añadir un modelo** de un proveedor existente: basta con añadir una entrada en `app/model_catalog.py` con su proveedor, sus precios y, si las necesita, sus opciones de petición.
 - **Añadir un proveedor** (por ejemplo Gemini):
-  1. En `app/config.py`, añade el proveedor a `LLMProvider`, junto con su API key, su modelo por defecto y el patrón de nombres de sus modelos (`MODEL_PATTERNS`).
-  2. En `llm_service.py`, escribe la función `_generate_with_<proveedor>` y regístrala en `PROVIDERS`.
-  3. Añade su precio a la tabla de costes y, si lo necesita, sus opciones de petición a `MODEL_REQUEST_OPTIONS`.
+  1. En `app/config.py`, añade el proveedor a `LLMProvider` junto con su API key.
+  2. En `app/model_catalog.py`, añade su modelo por defecto, el patrón de nombres de sus modelos y sus modelos.
+  3. En `llm_service.py`, escribe la función `_generate_with_<proveedor>` y regístrala en `PROVIDERS`.
 
 | Modelo             | Coste aproximado por estimación                                                                               |
 | ------------------ | ------------------------------------------------------------------------------------------------------------- |
@@ -208,11 +213,11 @@ Respuesta (200):
 
 `estimation`, `model` y `provider` son los campos que pide el curso. `usage`, `estimated_cost_usd` y `generated_at` son extras: los tokens consumidos (incluidos los leídos o escritos en la caché), el coste estimado en dólares y la fecha de generación (UTC).
 
-La `transcription` es obligatoria, no puede estar vacía y admite como máximo 50.000 caracteres. Los errores devuelven `{"detail": "..."}`:
+La `transcription` es obligatoria, debe tener al menos 50 caracteres (sin contar los espacios del principio y del final, como en el curso) y admite como máximo 50.000. Los errores devuelven `{"detail": "..."}`:
 
 | Código | Cuándo                                                                                                                        | Qué hacer                              |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| 422    | La petición no es válida (falta `transcription`, está vacía o es demasiado larga)                                             | Corregir la petición                   |
+| 422    | La petición no es válida (falta `transcription`, tiene menos de 50 caracteres o es demasiado larga)                            | Corregir la petición                   |
 | 500    | La configuración del servicio no es válida (por ejemplo, falta la API key)                                                    | Revisar `.env`                         |
 | 501    | El proveedor configurado no está implementado                                                                                 | Cambiar `LLM_PROVIDER`                 |
 | 502    | El proveedor falla y reintentar no sirve (API key inválida, sin crédito, modelo inexistente), o la estimación sale incompleta | Revisar la cuenta o la configuración   |

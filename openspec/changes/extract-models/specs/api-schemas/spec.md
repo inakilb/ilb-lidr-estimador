@@ -18,9 +18,9 @@ The request and response models of the HTTP API (`EstimationRequest`, `TokenUsag
 
 ### Requirement: API contract unchanged by the move
 
-Moving the schemas SHALL NOT change the HTTP API: apart from the new minimum length on `transcription` (see `estimate-endpoint`), the OpenAPI schema produced by the application SHALL be identical before and after the move, and the request validation and response fields SHALL behave as specified in `estimate-endpoint`.
+Moving the schemas SHALL NOT change the HTTP API: apart from the new minimum length on `transcription` (see `estimate-endpoint`), which changes that field's `minLength` and description, the OpenAPI schema produced by the application SHALL be identical before and after the move, and the request validation and response fields SHALL behave as specified in `estimate-endpoint`.
 
 #### Scenario: Same OpenAPI schema
 
 - **WHEN** `/openapi.json` is generated before and after the change
-- **THEN** both documents are identical except for `minLength` on `transcription`, which changes from 1 to 50
+- **THEN** both documents are identical except for the `transcription` field: `minLength` changes from 1 to 50, and its description now states the minimum

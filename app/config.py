@@ -12,21 +12,10 @@ from typing import Literal
 from pydantic import SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.model_catalog import DEFAULT_MODELS, MODEL_PATTERNS
+
 LLMProvider = Literal["openai", "anthropic"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
-
-# Economy model used for each provider when LLM_MODEL is not set.
-DEFAULT_MODELS: dict[str, str] = {
-    "openai": "gpt-4o-mini",
-    "anthropic": "claude-haiku-4-5",
-}
-
-# Model-name patterns that clearly belong to each provider. An explicit LLM_MODEL that
-# matches another provider's pattern is rejected; names matching none are accepted.
-MODEL_PATTERNS: dict[str, str] = {
-    "openai": r"^(gpt-|o\d)",
-    "anthropic": r"^claude-",
-}
 
 
 class Settings(BaseSettings):

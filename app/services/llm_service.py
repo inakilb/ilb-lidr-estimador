@@ -14,9 +14,13 @@ Providers are registered in `PROVIDERS` (name -> generate function):
 - openai: `gpt-4o-mini` by default (Chat Completions, automatic prompt caching),
   `gpt-6-luna` supported.
 
-To add a provider (e.g. Gemini): add it to `LLMProvider` and add its API key and default
-model in `app/config.py`, write a `_generate_with_<name>(transcription, settings)` function
-that returns `_build_result(...)`, register it in `PROVIDERS` and add its price below.
+Models (provider, prices, extra request options) are described in `app.model_catalog`:
+adding a model of an existing provider means adding one entry there.
+
+To add a provider (e.g. Gemini): add it to `LLMProvider` and its API key in `app/config.py`,
+add its default model, name pattern and models to `app.model_catalog`, write a
+`_generate_with_<name>(transcription, settings)` function that returns `_build_result(...)`
+and register it in `PROVIDERS`.
 """
 
 import logging
@@ -24,11 +28,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from types import ModuleType
-from typing import Any
 
 import anthropic
 import openai
 
+from app import model_catalog
 from app.config import Settings, get_settings
 from app.context.examples import ESTIMATION_EXAMPLES
 
@@ -38,27 +42,6 @@ MAX_TOKENS = 16000
 REQUEST_TIMEOUT_SECONDS = 60.0
 # Fixed key so OpenAI routes requests sharing the system prompt to the same cache.
 OPENAI_PROMPT_CACHE_KEY = "estimador-cag-system"
-
-# Extra request options per model, applied by every provider (model IDs are unique).
-# Haiku 4.5 rejects `effort` and keeps thinking off; Haiku 5.5 and GPT-6 Luna reason by
-# default, so they get low effort to keep cost and latency down. gpt-4o-mini does not
-# reason. Models not listed are sent without extras.
-MODEL_REQUEST_OPTIONS: dict[str, dict[str, Any]] = {
-    "claude-haiku-4-5": {},
-    "claude-haiku-5-5": {"output_config": {"effort": "low"}},
-    "gpt-4o-mini": {},
-    "gpt-6-luna": {"reasoning_effort": "low"},
-}
-
-# List prices in USD per million tokens, used for the cost estimate only.
-# Haiku 5.5 rates are for prompts up to 100K tokens, which always applies here.
-# OpenAI charges no premium for cache writes, so they are priced as normal input.
-MODEL_PRICES_USD_PER_MTOK: dict[str, dict[str, float]] = {
-    "claude-haiku-4-5": {"input": 1.00, "output": 5.00, "cache_write": 1.25, "cache_read": 0.10},
-    "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cache_write": 0.125, "cache_read": 0.01},
-    "gpt-4o-mini": {"input": 0.15, "output": 0.60, "cache_write": 0.15, "cache_read": 0.075},
-    "gpt-6-luna": {"input": 0.10, "output": 0.50, "cache_write": 0.125, "cache_read": 0.01},
-}
 
 INSTRUCTIONS = """\
 You are an expert software estimator at a Spanish web development agency. You turn \
@@ -158,14 +141,14 @@ def estimate_cost_usd(
     cache_creation_input_tokens: int,
 ) -> float | None:
     """Estimate the call cost from its token usage at list prices; None if unknown model."""
-    prices = MODEL_PRICES_USD_PER_MTOK.get(model)
+    prices = model_catalog.prices(model)
     if prices is None:
         return None
     cost = (
-        input_tokens * prices["input"]
-        + output_tokens * prices["output"]
-        + cache_creation_input_tokens * prices["cache_write"]
-        + cache_read_input_tokens * prices["cache_read"]
+        input_tokens * prices.input
+        + output_tokens * prices.output
+        + cache_creation_input_tokens * prices.cache_write
+        + cache_read_input_tokens * prices.cache_read
     ) / 1_000_000
     return round(cost, 6)
 
@@ -324,7 +307,7 @@ def _generate_with_anthropic(transcription: str, settings: Settings) -> Estimati
                 }
             ],
             messages=[{"role": "user", "content": user_message}],
-            **MODEL_REQUEST_OPTIONS.get(model, {}),
+            **model_catalog.request_options(model),
         )
     except anthropic.APIError as e:
         error = _upstream_error(e, anthropic)
@@ -388,7 +371,7 @@ def _generate_with_openai(transcription: str, settings: Settings) -> EstimationR
                 {"role": "system", "content": build_system_prompt()},
                 {"role": "user", "content": user_message},
             ],
-            **MODEL_REQUEST_OPTIONS.get(model, {}),
+            **model_catalog.request_options(model),
         )
     except openai.APIError as e:
         error = _upstream_error(e, openai)

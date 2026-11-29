@@ -5,7 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from app.routers.estimations import EstimationRequest
+from app.schemas.estimation import EstimationRequest
 from helpers import REPO_ROOT
 
 FILES = sorted((REPO_ROOT / "transcripciones").glob("*.json"))

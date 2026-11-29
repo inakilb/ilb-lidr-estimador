@@ -46,8 +46,11 @@ app/
   __init__.py
   main.py                 FastAPI app: title/description, GET /health, includes estimations router with prefix /api/v1
   config.py               pydantic-settings Settings loaded from .env (see step 2 for the variables)
+  model_catalog.py        LLM model catalog: per model provider/prices/request options; per provider default model and name pattern (extra)
   routers/__init__.py
-  routers/estimations.py  POST /api/v1/estimate; Pydantic request {transcription} / response {estimation, model, provider, ...}
+  routers/estimations.py  POST /api/v1/estimate (router, settings dependency, HTTP error mapping)
+  schemas/__init__.py
+  schemas/estimation.py   Pydantic request {transcription, >= 50 chars after trimming} / response {estimation, model, provider, ...} (extra, as in session_2)
   services/__init__.py
   services/llm_service.py builds messages, calls the LLM, returns the estimation
   context/__init__.py
@@ -68,7 +71,7 @@ README.md
 
 Request flow: router → `llm_service` → messages `[system]` (expert software estimator role + every `ESTIMATION_EXAMPLES` entry) and `[user]` (the transcription) → LLM → `[assistant]` estimation → JSON response.
 
-- Providers: **Anthropic (`claude-haiku-4-5`) is the default and the first one implemented**, because the user only has an Anthropic API key for now. `claude-haiku-5-5` is supported as an opt-in alternative (`LLM_MODEL=claude-haiku-5-5`): it is cheaper, has thinking on by default, and the service sends it `effort: low`. OpenAI (`gpt-4o-mini`, `LLM_PROVIDER=openai`) is implemented and verified live. `gpt-4o-mini` is deprecated by OpenAI but stays the default as the course model; `gpt-6-luna` is supported as an opt-in alternative (`LLM_MODEL=gpt-6-luna`, sent with `reasoning_effort: low`). Per-model request options live in `MODEL_REQUEST_OPTIONS`, and an `LLM_MODEL` from the other provider is rejected at startup. Providers are registered in `PROVIDERS` in `app/services/llm_service.py`; Gemini may be added later the same way.
+- Providers: **Anthropic (`claude-haiku-4-5`) is the default and the first one implemented**, because the user only has an Anthropic API key for now. `claude-haiku-5-5` is supported as an opt-in alternative (`LLM_MODEL=claude-haiku-5-5`): it is cheaper, has thinking on by default, and the service sends it `effort: low`. OpenAI (`gpt-4o-mini`, `LLM_PROVIDER=openai`) is implemented and verified live. `gpt-4o-mini` is deprecated by OpenAI but stays the default as the course model; `gpt-6-luna` is supported as an opt-in alternative (`LLM_MODEL=gpt-6-luna`, sent with `reasoning_effort: low`). Every model (provider, prices, request options) and each provider's default model and name pattern live in `app/model_catalog.py`: adding a model means adding one entry there. An `LLM_MODEL` from the other provider is rejected at startup. Providers are registered in `PROVIDERS` in `app/services/llm_service.py`; Gemini may be added later the same way.
 - Secrets: API keys only come from `.env` via `config.py`, never in code.
 
 ## Exercise steps (one OpenSpec change each, committed per the Workflow cycle)
