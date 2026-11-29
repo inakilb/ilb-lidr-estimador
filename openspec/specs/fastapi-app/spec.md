@@ -72,7 +72,7 @@ The endpoint SHALL NOT call the LLM and SHALL NOT include any API key.
 
 ### Requirement: Logging from configuration
 
-At startup the application SHALL set the level of the `app` loggers to `LOG_LEVEL`, using a format that includes time, level and logger name. If the configuration is invalid, the application SHALL still start, use INFO level, and log the configuration problem.
+At startup the application SHALL configure structured logging (see `structured-logging`): JSON when `APP_ENV` is `production` and console output otherwise, with the `app` loggers at `LOG_LEVEL`. It SHALL add the request ID middleware to the application. If the configuration is invalid, the application SHALL still start, use INFO level with console output, and log the configuration problem as an `invalid_configuration` event.
 
 #### Scenario: Configured level applied
 
@@ -82,4 +82,9 @@ At startup the application SHALL set the level of the `app` loggers to `LOG_LEVE
 #### Scenario: Startup with invalid configuration
 
 - **WHEN** the application starts and the configuration is invalid
-- **THEN** startup succeeds, the `app` logger uses INFO level, and the problem is logged
+- **THEN** startup succeeds, the `app` logger uses INFO level, and an `invalid_configuration` event naming the problem (without secret values) is logged
+
+#### Scenario: Production renderer selected
+
+- **WHEN** the application starts with `APP_ENV=production`
+- **THEN** its log lines are JSON objects
