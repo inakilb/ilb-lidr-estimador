@@ -460,7 +460,7 @@ Se ha estimado `tienda-vinos.json` dos veces: con los 7 ejemplos en el prompt, c
 ## Tests y CI
 
 ```bash
-uv run pytest            # 151 tests, unos 3 segundos
+uv run pytest            # 308 tests, unos 3 segundos
 uv run ruff check .      # linter
 uv run ruff format .     # formatea el código (en CI se comprueba con --check)
 ```
@@ -469,15 +469,22 @@ ruff usa la configuración del curso (`line-length = 100`, `target-version = "py
 
 Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: cada test se ejecuta en una carpeta temporal y sin variables de configuración. Los clientes de Anthropic y OpenAI se sustituyen por versiones falsas que registran las llamadas.
 
-| Módulo                          | Qué comprueba                                                                                              |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `tests/test_structure.py`       | La estructura de carpetas del curso, que `.env` esté en `.gitignore` y que `.env.example` no tenga valores |
-| `tests/test_config.py`          | Carga desde `.env` y desde el entorno, valores por defecto, validaciones y que las claves no se muestren   |
-| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos                                                 |
-| `tests/test_llm_service.py`     | Prompt, peticiones a cada proveedor y modelo, caché, tokens, coste y errores                               |
-| `tests/test_estimations.py`     | Validación de la petición, respuesta y códigos de error HTTP del endpoint                                  |
-| `tests/test_app.py`             | Swagger, router montado, `/health` (ok y degraded), redirección de `/` y logging                           |
-| `tests/test_transcripciones.py` | Que los ficheros de `transcripciones/` sean peticiones válidas                                             |
+| Módulo                          | Qué comprueba                                                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `tests/test_structure.py`       | La estructura de carpetas del curso, que `.env` esté en `.gitignore` y que `.env.example` no tenga valores               |
+| `tests/test_config.py`          | Carga desde `.env` y desde el entorno, valores por defecto, validaciones y que las claves no se muestren                 |
+| `tests/test_model_catalog.py`   | Catálogo de modelos: proveedor, precios, opciones de petición y modelo por defecto de cada proveedor                     |
+| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos                                                               |
+| `tests/test_llm_service.py`     | Prompt (con y sin ejemplos), peticiones a cada proveedor y modelo, caché, tokens, coste, opciones y errores              |
+| `tests/test_evaluation.py`      | Evaluación automática: cada regla, con salidas reales y casos sintéticos                                                 |
+| `tests/test_estimations.py`     | Validación de la petición, opciones, respuesta y códigos de error HTTP del endpoint                                      |
+| `tests/test_app.py`             | Swagger, router montado, `/health` (ok y degraded), redirección de `/` y arranque                                        |
+| `tests/test_logging.py`         | Logs estructurados: JSON o consola, niveles, `X-Request-ID`, eventos, errores inesperados y que no se registren secretos |
+| `tests/test_cors.py`            | CORS: formato de `CORS_ALLOWED_ORIGINS`, cabeceras, desactivado por defecto y configuración no válida                    |
+| `tests/test_docker.py`          | `Dockerfile`, `docker-compose.yml` y `.dockerignore` (sin construir la imagen)                                           |
+| `tests/test_transcripciones.py` | Que los ficheros de `transcripciones/` sean peticiones válidas                                                           |
+| `tests/test_live_check.py`      | El script de comprobación de la prueba en vivo de CI, con respuestas y logs sintéticos                                   |
+| `tests/test_ci_workflow.py`     | Que las actions del workflow estén fijadas a un commit, con su versión como comentario                                   |
 
 **Pipeline** (`.github/workflows/ci.yml`, GitHub Actions). Se ejecuta en cada push y pull request:
 
@@ -486,6 +493,16 @@ Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: ca
 3. Comprueba que `requirements.txt` coincide con `uv.lock`.
 4. Ejecuta los tests.
 5. Hace una prueba de humo: arranca el servicio con `uvicorn` y claves ficticias, y comprueba que `/health` responde 200 con `status: ok`, que `/docs` responde 200 y que `vacia.json` devuelve 422. Nada de esto llama al LLM.
+
+El job `docker` construye la imagen y arranca el contenedor (ver [Docker](#docker)).
+
+**Actions fijadas a un commit.** Cada `uses:` del workflow apunta al SHA completo de un commit, con la versión como comentario (`actions/checkout@3d3c42e… # v7.0.1`). Una etiqueta como `@v4` se puede mover para que apunte a otro código (así fue el ataque a `tj-actions` en 2025); un SHA no cambia. `tests/test_ci_workflow.py` falla si alguna action vuelve a usar una etiqueta. Para actualizar una action:
+
+1. Lee las notas de la versión nueva, sobre todo los cambios incompatibles.
+2. Obtén el SHA de su etiqueta: `curl -s https://api.github.com/repos/<owner>/<repo>/git/ref/tags/<tag>`.
+3. Cambia el SHA y el comentario en `ci.yml`, ejecuta los tests y comprueba la siguiente ejecución en GitHub.
+
+Versiones actuales: `actions/checkout` v7.0.1 y `astral-sh/setup-uv` v10.4.0, las dos sobre Node.js 24.
 
 **Prueba en vivo (opcional y manual).** En GitHub, ve a _Actions → CI → Run workflow_, marca `live` y ejecútalo. Envía `transcripciones/curso-landing.json` al servicio con una clave real, que el job lee del secret `ANTHROPIC_API_KEY` del repositorio (_Settings → Secrets and variables → Actions_). Cuesta unos 0,01 $ por ejecución y nunca se lanza automáticamente. Conviene usar una clave exclusiva para CI, con un límite de gasto bajo en la consola de Anthropic.
 
