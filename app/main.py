@@ -49,7 +49,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings = get_settings()
     except ValidationError as e:
         logger.setLevel(logging.INFO)
-        logger.error("Invalid configuration, estimations will fail until it is fixed: %s", describe_config_error(e))
+        logger.error(
+            "Invalid configuration, estimations will fail until it is fixed: %s",
+            describe_config_error(e),
+        )
     else:
         logger.setLevel(settings.log_level)
         logger.info(
@@ -88,9 +91,15 @@ class HealthResponse(BaseModel):
 
     status: Literal["ok", "degraded"]
     version: str
-    environment: str | None = Field(default=None, description="APP_ENV; null when the configuration is invalid.")
-    llm: LLMInfo | None = Field(default=None, description="Configured LLM; null when the configuration is invalid.")
-    detail: str | None = Field(default=None, description="Configuration problem; only present when degraded.")
+    environment: str | None = Field(
+        default=None, description="APP_ENV; null when the configuration is invalid."
+    )
+    llm: LLMInfo | None = Field(
+        default=None, description="Configured LLM; null when the configuration is invalid."
+    )
+    detail: str | None = Field(
+        default=None, description="Configuration problem; only present when degraded."
+    )
 
 
 @app.get(

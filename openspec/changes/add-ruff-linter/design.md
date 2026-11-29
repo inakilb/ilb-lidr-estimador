@@ -49,7 +49,9 @@ The project has a uv `dev` group (`pytest`), CI with a `test` job, and a Docker 
 
   Running them before the tests fails fast on trivial problems. They use the locked version, so the results match local runs.
   Alternative: a separate `lint` job. Rejected for now, because it adds another uv setup for steps that take a second.
-- **Scope `.` (the whole repository).** ruff respects `.gitignore` and skips `.venv`. Python files exist only in `app/` and `tests/`. Running on `.` also catches Python files added anywhere later.
+- **Scope `.` (the whole repository), limited to Python files.** ruff respects `.gitignore` and skips `.venv`. Running on `.` also catches Python files added anywhere later.
+  - During implementation, ruff 0.17's formatter turned out to also format **Python code blocks inside Markdown files**: 78 `.md` files, including README, CLAUDE.md, the OpenSpec specs and archives, and the OpenSpec command files in `.claude/`. That would let `ruff format .` rewrite documentation, and make CI fail on doc edits.
+  - `[tool.ruff] include = ["*.py", "*.pyi", "**/pyproject.toml"]` limits both lint and format to Python. Documentation stays out of scope.
 - **Verification proves the code still behaves the same:** the 151 tests are run before and after, and the counts must match. The diff is reviewed, so no string literal changes, except the removed `noqa` comments and the `fromisoformat` line.
 
 ## Risks / Trade-offs

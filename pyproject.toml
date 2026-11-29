@@ -19,8 +19,24 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "ruff>=0.17.6",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+# Python code only: recent ruff versions also format code blocks inside Markdown files,
+# which would touch README, CLAUDE.md and the OpenSpec docs.
+include = ["*.py", "*.pyi", "**/pyproject.toml"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's dependency injection idiom: Depends() in a default argument is intended.
+extend-immutable-calls = ["fastapi.Depends"]
+
+[tool.ruff.lint.isort]
+# tests/helpers.py is imported as `helpers` (tests/ is on sys.path); treat it as our own code.
+known-first-party = ["app", "helpers"]

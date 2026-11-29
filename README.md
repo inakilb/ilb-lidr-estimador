@@ -279,8 +279,12 @@ Se ha estimado `tienda-vinos.json` dos veces: con los 7 ejemplos en el prompt, c
 ## Tests y CI
 
 ```bash
-uv run pytest            # 143 tests, unos 3 segundos
+uv run pytest            # 151 tests, unos 3 segundos
+uv run ruff check .      # linter
+uv run ruff format .     # formatea el código (en CI se comprueba con --check)
 ```
+
+ruff usa la configuración del curso (`line-length = 100`, `target-version = "py311"` y las reglas por defecto de ruff), definida en `pyproject.toml`. Solo revisa ficheros Python. Si usas VS Code, la extensión de ruff lee esa configuración automáticamente.
 
 Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: cada test se ejecuta en una carpeta temporal y sin variables de configuración. Los clientes de Anthropic y OpenAI se sustituyen por versiones falsas que registran las llamadas.
 
@@ -297,9 +301,10 @@ Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: ca
 **Pipeline** (`.github/workflows/ci.yml`, GitHub Actions). Se ejecuta en cada push y pull request:
 
 1. Instala las dependencias con `uv sync --locked` y Python 3.11.
-2. Comprueba que `requirements.txt` coincide con `uv.lock`.
-3. Ejecuta los tests.
-4. Hace una prueba de humo: arranca el servicio con `uvicorn` y claves ficticias, y comprueba que `/health` responde 200 con `status: ok`, que `/docs` responde 200 y que `vacia.json` devuelve 422. Nada de esto llama al LLM.
+2. Pasa el linter y comprueba el formato con ruff (`ruff check` y `ruff format --check`).
+3. Comprueba que `requirements.txt` coincide con `uv.lock`.
+4. Ejecuta los tests.
+5. Hace una prueba de humo: arranca el servicio con `uvicorn` y claves ficticias, y comprueba que `/health` responde 200 con `status: ok`, que `/docs` responde 200 y que `vacia.json` devuelve 422. Nada de esto llama al LLM.
 
 **Prueba en vivo (opcional y manual).** En GitHub, ve a _Actions → CI → Run workflow_, marca `live` y ejecútalo. Envía `transcripciones/curso-landing.json` al servicio con una clave real, que el job lee del secret `ANTHROPIC_API_KEY` del repositorio (_Settings → Secrets and variables → Actions_). Cuesta unos 0,01 $ por ejecución y nunca se lanza automáticamente. Conviene usar una clave exclusiva para CI, con un límite de gasto bajo en la consola de Anthropic.
 

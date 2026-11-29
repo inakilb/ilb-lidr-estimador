@@ -30,13 +30,14 @@ uv add <pkg>                              # add a dependency (then re-export req
 uv run uvicorn app.main:app --reload      # run the API, http://localhost:8000 (Swagger at /docs)
 uv export --no-hashes --no-emit-project --no-dev --format requirements-txt -o requirements.txt
 uv run pytest                             # offline test suite (no LLM calls, no keys, ignores .env)
+uv run ruff check . && uv run ruff format .   # lint and format (CI runs ruff format --check)
 docker compose up --build                 # alternative: run in Docker (reads .env via env_file, bind-mounts app/, --reload)
 docker build -t estimador-cag . && docker run --rm -p 8000:8000 --env-file .env estimador-cag
 ```
 
 `pyproject.toml` + `uv.lock` are the source of truth. `requirements.txt` is generated from the lock for pip users (`pip install -r requirements.txt`): never edit it by hand. The project has no build backend. `app` is imported from the repo root, so run commands from there.
 
-Tests live in `tests/` (pytest, dev dependency; `conftest.py` isolates every test from `.env` and the environment, `helpers.py` has fake SDK clients). CI is `.github/workflows/ci.yml`: locked sync, `requirements.txt` vs `uv.lock` check, pytest, and a uvicorn smoke test with dummy keys. A manual-only `live` job uses the `ANTHROPIC_API_KEY` repository secret. No linter yet.
+Tests live in `tests/` (pytest, dev dependency; `conftest.py` isolates every test from `.env` and the environment, `helpers.py` has fake SDK clients). CI is `.github/workflows/ci.yml`: locked sync, `requirements.txt` vs `uv.lock` check, pytest, and a uvicorn smoke test with dummy keys. A manual-only `live` job uses the `ANTHROPIC_API_KEY` repository secret. ruff (dev dependency, pinned by `uv.lock`) is configured in `pyproject.toml` with the course settings (`line-length = 100`, `target-version = "py311"`, default rules), Python files only, `fastapi.Depends` allowed for B008 and `helpers` treated as first-party; CI runs `ruff check` and `ruff format --check`, so keep code formatted.
 
 ## Target architecture
 

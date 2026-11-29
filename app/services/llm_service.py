@@ -191,8 +191,16 @@ def _build_result(
         "cache_creation_input_tokens": cache_creation_input_tokens,
     }
     cost = estimate_cost_usd(model, **tokens)
-    logger.info("Estimation generated: provider=%s, model=%s, tokens=%s, cost_usd=%s", provider, model, tokens, cost)
-    return EstimationResult(estimation=estimation, model=model, provider=provider, estimated_cost_usd=cost, **tokens)
+    logger.info(
+        "Estimation generated: provider=%s, model=%s, tokens=%s, cost_usd=%s",
+        provider,
+        model,
+        tokens,
+        cost,
+    )
+    return EstimationResult(
+        estimation=estimation, model=model, provider=provider, estimated_cost_usd=cost, **tokens
+    )
 
 
 # --------------------------------------------------------------------------- prompt
@@ -260,7 +268,9 @@ def _upstream_error(e: Exception, sdk: ModuleType) -> LLMUpstreamError:
         return LLMUpstreamError("Could not connect to the LLM API.", retryable=True)
     if isinstance(e, sdk.APIStatusError):
         request_id = getattr(e, "request_id", None)
-        detail = f"LLM API error {e.status_code}" + (f" (request {request_id})" if request_id else "")
+        detail = f"LLM API error {e.status_code}" + (
+            f" (request {request_id})" if request_id else ""
+        )
         if _is_quota_exhausted(e):
             return LLMUpstreamError(
                 f"{detail}: the LLM provider account has no credits (quota exhausted).",
@@ -268,16 +278,28 @@ def _upstream_error(e: Exception, sdk: ModuleType) -> LLMUpstreamError:
                 status_code=e.status_code,
             )
         if isinstance(e, sdk.RateLimitError):
-            return LLMUpstreamError(f"{detail}: rate limited.", retryable=True, status_code=e.status_code)
+            return LLMUpstreamError(
+                f"{detail}: rate limited.", retryable=True, status_code=e.status_code
+            )
         if e.status_code >= 500:
-            return LLMUpstreamError(f"{detail}: server error or overloaded.", retryable=True, status_code=e.status_code)
+            return LLMUpstreamError(
+                f"{detail}: server error or overloaded.", retryable=True, status_code=e.status_code
+            )
         if isinstance(e, sdk.AuthenticationError):
-            return LLMUpstreamError(f"{detail}: invalid API key.", retryable=False, status_code=e.status_code)
+            return LLMUpstreamError(
+                f"{detail}: invalid API key.", retryable=False, status_code=e.status_code
+            )
         if isinstance(e, sdk.PermissionDeniedError):
-            return LLMUpstreamError(f"{detail}: permission denied.", retryable=False, status_code=e.status_code)
+            return LLMUpstreamError(
+                f"{detail}: permission denied.", retryable=False, status_code=e.status_code
+            )
         if isinstance(e, sdk.NotFoundError):
-            return LLMUpstreamError(f"{detail}: model not found.", retryable=False, status_code=e.status_code)
-        return LLMUpstreamError(f"{detail}: request rejected.", retryable=False, status_code=e.status_code)
+            return LLMUpstreamError(
+                f"{detail}: model not found.", retryable=False, status_code=e.status_code
+            )
+        return LLMUpstreamError(
+            f"{detail}: request rejected.", retryable=False, status_code=e.status_code
+        )
     return LLMUpstreamError("Unexpected LLM API error.", retryable=False)
 
 
@@ -286,7 +308,9 @@ def _generate_with_anthropic(transcription: str, settings: Settings) -> Estimati
     model = settings.llm_model
     api_key = settings.anthropic_api_key.get_secret_value()  # validated by Settings
     user_message = build_user_message(transcription)
-    logger.debug("Requesting estimation: model=%s, transcription=%d chars", model, len(user_message))
+    logger.debug(
+        "Requesting estimation: model=%s, transcription=%d chars", model, len(user_message)
+    )
 
     try:
         response = _anthropic_client(api_key).messages.create(
@@ -307,12 +331,19 @@ def _generate_with_anthropic(transcription: str, settings: Settings) -> Estimati
         logger.warning("Estimation request failed: %s", error)
         raise error from e
 
-    logger.debug("Response: request=%s, snapshot=%s, stop=%s", response._request_id, response.model, response.stop_reason)
+    logger.debug(
+        "Response: request=%s, snapshot=%s, stop=%s",
+        response._request_id,
+        response.model,
+        response.stop_reason,
+    )
 
     if response.stop_reason == "max_tokens":
         raise IncompleteEstimationError("The estimation was truncated (max_tokens reached).")
     if response.stop_reason == "refusal":
-        category = getattr(response.stop_details, "category", None) if response.stop_details else None
+        category = (
+            getattr(response.stop_details, "category", None) if response.stop_details else None
+        )
         raise IncompleteEstimationError(f"The model declined the request (category: {category}).")
 
     usage = response.usage
@@ -344,7 +375,9 @@ def _generate_with_openai(transcription: str, settings: Settings) -> EstimationR
     model = settings.llm_model
     api_key = settings.openai_api_key.get_secret_value()  # validated by Settings
     user_message = build_user_message(transcription)
-    logger.debug("Requesting estimation: model=%s, transcription=%d chars", model, len(user_message))
+    logger.debug(
+        "Requesting estimation: model=%s, transcription=%d chars", model, len(user_message)
+    )
 
     try:
         response = _openai_client(api_key).chat.completions.create(
@@ -363,10 +396,14 @@ def _generate_with_openai(transcription: str, settings: Settings) -> EstimationR
         raise error from e
 
     choice = response.choices[0]
-    logger.debug("Response: id=%s, snapshot=%s, finish=%s", response.id, response.model, choice.finish_reason)
+    logger.debug(
+        "Response: id=%s, snapshot=%s, finish=%s", response.id, response.model, choice.finish_reason
+    )
 
     if choice.finish_reason == "length":
-        raise IncompleteEstimationError("The estimation was truncated (max_completion_tokens reached).")
+        raise IncompleteEstimationError(
+            "The estimation was truncated (max_completion_tokens reached)."
+        )
     if choice.finish_reason == "content_filter" or choice.message.refusal:
         raise IncompleteEstimationError("The model declined the request.")
 

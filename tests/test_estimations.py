@@ -50,14 +50,32 @@ def service(monkeypatch):
 
 def test_success_returns_course_fields_and_extras(api_client, service):
     calls = service()
-    response = api_client.post(URL, json={"transcription": "  Necesitamos una web.  ", "extra": "ignored"})
+    response = api_client.post(
+        URL, json={"transcription": "  Necesitamos una web.  ", "extra": "ignored"}
+    )
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"estimation", "model", "provider", "usage", "estimated_cost_usd", "generated_at"}
-    assert (body["estimation"], body["model"], body["provider"]) == ("## Estimación: X", "claude-haiku-4-5", "anthropic")
-    assert body["usage"] == {"input_tokens": 111, "output_tokens": 800, "cache_read_input_tokens": 6736, "cache_creation_input_tokens": 0}
+    assert set(body) == {
+        "estimation",
+        "model",
+        "provider",
+        "usage",
+        "estimated_cost_usd",
+        "generated_at",
+    }
+    assert (body["estimation"], body["model"], body["provider"]) == (
+        "## Estimación: X",
+        "claude-haiku-4-5",
+        "anthropic",
+    )
+    assert body["usage"] == {
+        "input_tokens": 111,
+        "output_tokens": 800,
+        "cache_read_input_tokens": 6736,
+        "cache_creation_input_tokens": 0,
+    }
     assert body["estimated_cost_usd"] == 0.0049
-    generated_at = datetime.fromisoformat(body["generated_at"].replace("Z", "+00:00"))
+    generated_at = datetime.fromisoformat(body["generated_at"])
     assert generated_at.utcoffset().total_seconds() == 0
     assert calls[0][0] == "Necesitamos una web."  # trimmed
     assert calls[0][1] is api_client.settings  # overridden settings reach the service
@@ -65,7 +83,13 @@ def test_success_returns_course_fields_and_extras(api_client, service):
 
 @pytest.mark.parametrize(
     "body",
-    [{}, {"transcription": ""}, {"transcription": "   \n"}, {"transcription": "x" * 50_001}, {"transcription": 123}],
+    [
+        {},
+        {"transcription": ""},
+        {"transcription": "   \n"},
+        {"transcription": "x" * 50_001},
+        {"transcription": 123},
+    ],
     ids=["missing", "empty", "whitespace", "too-long", "not-a-string"],
 )
 def test_invalid_request_is_422_without_calling_the_service(api_client, service, body):
@@ -83,13 +107,36 @@ def test_max_length_accepted(api_client, service):
     ("error", "status", "retry_after"),
     [
         (UnsupportedProviderError("LLM provider 'gemini' is not implemented"), 501, None),
-        (LLMUpstreamError("LLM API error 429: rate limited.", retryable=True, status_code=429), 503, "30"),
+        (
+            LLMUpstreamError("LLM API error 429: rate limited.", retryable=True, status_code=429),
+            503,
+            "30",
+        ),
         (LLMUpstreamError("The LLM API timed out.", retryable=True), 503, "30"),
-        (LLMUpstreamError("LLM API error 401: invalid API key.", retryable=False, status_code=401), 502, None),
-        (LLMUpstreamError("LLM API error 429: no credits (quota exhausted).", retryable=False, status_code=429), 502, None),
+        (
+            LLMUpstreamError(
+                "LLM API error 401: invalid API key.", retryable=False, status_code=401
+            ),
+            502,
+            None,
+        ),
+        (
+            LLMUpstreamError(
+                "LLM API error 429: no credits (quota exhausted).", retryable=False, status_code=429
+            ),
+            502,
+            None,
+        ),
         (IncompleteEstimationError("The estimation was truncated."), 502, None),
     ],
-    ids=["unsupported-provider", "rate-limited", "timeout", "invalid-key", "no-credits", "incomplete"],
+    ids=[
+        "unsupported-provider",
+        "rate-limited",
+        "timeout",
+        "invalid-key",
+        "no-credits",
+        "incomplete",
+    ],
 )
 def test_service_errors_mapped_to_http(api_client, service, error, status, retry_after):
     service(error)
@@ -102,8 +149,17 @@ def test_service_errors_mapped_to_http(api_client, service, error, status, retry
 @pytest.mark.parametrize(
     "broken",
     [
-        lambda: Settings(_env_file=None, llm_provider="anthropic", openai_api_key=SecretStr("sk-proj-SECRET-VALUE-77")),
-        lambda: Settings(_env_file=None, llm_provider="openai", openai_api_key=SecretStr("sk-proj-SECRET-VALUE-77"), llm_model="claude-haiku-4-5"),
+        lambda: Settings(
+            _env_file=None,
+            llm_provider="anthropic",
+            openai_api_key=SecretStr("sk-proj-SECRET-VALUE-77"),
+        ),
+        lambda: Settings(
+            _env_file=None,
+            llm_provider="openai",
+            openai_api_key=SecretStr("sk-proj-SECRET-VALUE-77"),
+            llm_model="claude-haiku-4-5",
+        ),
     ],
     ids=["missing-key", "model-provider-mismatch"],
 )

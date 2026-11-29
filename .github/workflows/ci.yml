@@ -1,7 +1,8 @@
 # CI: validates the folder structure and that the service works (course step 8).
 #
-# - test: locked install, requirements.txt in sync with uv.lock, offline test suite, and a
-#   smoke test of the real app started with uvicorn (dummy keys, no LLM calls, no cost).
+# - test: locked install, ruff lint and format check, requirements.txt in sync with uv.lock,
+#   offline test suite, and a smoke test of the real app started with uvicorn (dummy keys,
+#   no LLM calls, no cost).
 # - docker: builds the image, runs the container with dummy keys, waits until Docker
 #   reports it healthy and checks /health and /docs (no LLM calls, no secrets).
 # - live: optional, manual only (Actions > CI > Run workflow > live). Sends one real
@@ -39,6 +40,12 @@ jobs:
 
       - name: Install dependencies (locked)
         run: uv sync --locked
+
+      - name: Lint (ruff check)
+        run: uv run ruff check .
+
+      - name: Format check (ruff format --check)
+        run: uv run ruff format --check .
 
       - name: requirements.txt matches uv.lock
         run: |

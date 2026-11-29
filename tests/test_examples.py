@@ -9,7 +9,15 @@ import pytest
 import app.context.examples as examples_module
 from app.context.examples import ESTIMATION_EXAMPLES, EstimationExample
 
-SECTIONS = ["Task Breakdown", "Totals", "Assumptions", "Out of Scope", "Risks", "Recommended Team", "Estimated Duration"]
+SECTIONS = [
+    "Task Breakdown",
+    "Totals",
+    "Assumptions",
+    "Out of Scope",
+    "Risks",
+    "Recommended Team",
+    "Estimated Duration",
+]
 RATE = 62.5
 IDS = [f"example-{i}" for i in range(1, len(ESTIMATION_EXAMPLES) + 1)]
 
@@ -19,16 +27,24 @@ def money(text: str) -> float:
 
 
 def sections(estimation: str) -> dict[str, str]:
-    return dict(zip(SECTIONS, re.split(r"^### .+$", estimation, flags=re.M)[1:]))
+    return dict(zip(SECTIONS, re.split(r"^### .+$", estimation, flags=re.MULTILINE)[1:]))
 
 
 def task_rows(estimation: str) -> list[tuple[str, int, float]]:
     table = sections(estimation)["Task Breakdown"]
-    return [(n, int(h), money(c)) for n, h, c in re.findall(r"^\| (?!Task \|)([^|]+?) \| (\d+) \| ([\d,]+) \|$", table, re.M)]
+    return [
+        (n, int(h), money(c))
+        for n, h, c in re.findall(
+            r"^\| (?!Task \|)([^|]+?) \| (\d+) \| ([\d,]+) \|$", table, re.MULTILINE
+        )
+    ]
 
 
 def totals(estimation: str) -> dict[str, tuple[int, float]]:
-    found = re.findall(r"\*\*(Subtotal|Contingency \(15%\)|Total):\*\* (\d+) h, ([\d,]+) EUR", sections(estimation)["Totals"])
+    found = re.findall(
+        r"\*\*(Subtotal|Contingency \(15%\)|Total):\*\* (\d+) h, ([\d,]+) EUR",
+        sections(estimation)["Totals"],
+    )
     return {k: (int(h), money(c)) for k, h, c in found}
 
 
@@ -42,8 +58,11 @@ def test_dataset_shape():
 
 def test_module_is_data_only():
     own_functions = [
-        name for name, value in vars(examples_module).items()
-        if callable(value) and getattr(value, "__module__", "") == examples_module.__name__ and name != "EstimationExample"
+        name
+        for name, value in vars(examples_module).items()
+        if callable(value)
+        and getattr(value, "__module__", "") == examples_module.__name__
+        and name != "EstimationExample"
     ]
     assert own_functions == []
 
@@ -66,9 +85,9 @@ def test_english_and_structure(example):
     text = example["meeting_summary"] + example["estimation"]
     assert not re.search(r"[áéíóúñ¿¡]", text), "examples must be in English"
     assert example["estimation"].startswith("## ")
-    assert re.findall(r"^### (.+)$", example["estimation"], re.M) == SECTIONS
+    assert re.findall(r"^### (.+)$", example["estimation"], re.MULTILINE) == SECTIONS
     for name in ("Assumptions", "Out of Scope", "Risks"):
-        assert len(re.findall(r"^- ", sections(example["estimation"])[name], re.M)) >= 3
+        assert len(re.findall(r"^- ", sections(example["estimation"])[name], re.MULTILINE)) >= 3
 
 
 @pytest.mark.parametrize("example", ESTIMATION_EXAMPLES, ids=IDS)
@@ -80,7 +99,11 @@ def test_arithmetic_is_consistent(example):
         assert hours % 2 == 0, f"odd hours: {name}"
         assert cost == hours * RATE, f"row cost: {name}"
     t = totals(estimation)
-    (sub_h, sub_c), (cont_h, cont_c), (tot_h, tot_c) = t["Subtotal"], t["Contingency (15%)"], t["Total"]
+    (sub_h, sub_c), (cont_h, cont_c), (tot_h, tot_c) = (
+        t["Subtotal"],
+        t["Contingency (15%)"],
+        t["Total"],
+    )
     assert (sub_h, sub_c) == (sum(h for _, h, _ in rows), sum(c for _, _, c in rows))
     assert cont_h % 2 == 0 and abs(cont_h - 0.15 * sub_h) <= 1 and cont_c == cont_h * RATE
     assert (tot_h, tot_c) == (sub_h + cont_h, sub_c + cont_c)

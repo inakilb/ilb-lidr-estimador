@@ -67,7 +67,8 @@ class Settings(BaseSettings):
 def describe_config_error(error: ValidationError) -> str:
     """Describe an invalid configuration safely: field names and messages, never values."""
     return "; ".join(
-        f"{'.'.join(str(part) for part in err['loc']) or 'settings'}: {err['msg']}" for err in error.errors()
+        f"{'.'.join(str(part) for part in err['loc']) or 'settings'}: {err['msg']}"
+        for err in error.errors()
     )
 
 

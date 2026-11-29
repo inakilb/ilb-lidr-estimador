@@ -28,13 +28,20 @@ def test_values_read_from_dotenv(monkeypatch):
 
 
 def test_environment_overrides_dotenv(monkeypatch):
-    s = load(monkeypatch, env={"LOG_LEVEL": "INFO"}, dotenv=f"ANTHROPIC_API_KEY={KEY}\nLOG_LEVEL=DEBUG\n")
+    s = load(
+        monkeypatch, env={"LOG_LEVEL": "INFO"}, dotenv=f"ANTHROPIC_API_KEY={KEY}\nLOG_LEVEL=DEBUG\n"
+    )
     assert s.log_level == "INFO"
 
 
 def test_defaults_with_only_anthropic_key(monkeypatch):
     s = load(monkeypatch, env={"ANTHROPIC_API_KEY": KEY})
-    assert (s.llm_provider, s.llm_model, s.app_env, s.log_level) == ("anthropic", "claude-haiku-4-5", "development", "DEBUG")
+    assert (s.llm_provider, s.llm_model, s.app_env, s.log_level) == (
+        "anthropic",
+        "claude-haiku-4-5",
+        "development",
+        "DEBUG",
+    )
 
 
 def test_copy_of_env_example_with_key_uses_defaults(monkeypatch, repo_root):
@@ -79,14 +86,22 @@ def test_other_provider_key_not_required(monkeypatch):
     [("openai", "claude-haiku-4-5"), ("anthropic", "gpt-6-luna"), ("anthropic", "o3-mini")],
 )
 def test_model_from_other_provider_rejected(monkeypatch, provider, model):
-    env = {"LLM_PROVIDER": provider, "LLM_MODEL": model, "ANTHROPIC_API_KEY": KEY, "OPENAI_API_KEY": OTHER}
+    env = {
+        "LLM_PROVIDER": provider,
+        "LLM_MODEL": model,
+        "ANTHROPIC_API_KEY": KEY,
+        "OPENAI_API_KEY": OTHER,
+    }
     with pytest.raises(ValidationError) as exc:
         load(monkeypatch, env=env)
     assert "LLM_MODEL" in str(exc.value) and "LLM_PROVIDER" in str(exc.value)
 
 
 def test_unrecognized_model_name_accepted(monkeypatch):
-    s = load(monkeypatch, env={"LLM_PROVIDER": "openai", "OPENAI_API_KEY": OTHER, "LLM_MODEL": "my-custom-model"})
+    s = load(
+        monkeypatch,
+        env={"LLM_PROVIDER": "openai", "OPENAI_API_KEY": OTHER, "LLM_MODEL": "my-custom-model"},
+    )
     assert s.llm_model == "my-custom-model"
 
 
@@ -109,9 +124,20 @@ def test_import_without_configuration(repo_root, tmp_path):
     import subprocess
     import sys
 
-    env = {k: v for k, v in os.environ.items() if k not in {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LLM_PROVIDER", "LLM_MODEL"}}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "LLM_PROVIDER", "LLM_MODEL"}
+    }
     env["PYTHONPATH"] = str(repo_root)
-    result = subprocess.run([sys.executable, "-c", "import app.config, app.main"], cwd=tmp_path, env=env, capture_output=True, text=True)
+    result = subprocess.run(
+        [sys.executable, "-c", "import app.config, app.main"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode == 0, result.stderr
 
 

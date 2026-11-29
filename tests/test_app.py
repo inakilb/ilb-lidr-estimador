@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-import app.main as main
+from app import main
 from app.config import Settings
 from helpers import make_settings
 
@@ -87,4 +87,8 @@ def test_startup_with_invalid_configuration_falls_back_to_info(monkeypatch, capl
         assert client.get("/health").status_code == 200
         assert logging.getLogger("app").level == logging.INFO
     errors = [r for r in caplog.records if r.levelno == logging.ERROR and r.name == "app"]
-    assert errors and "ANTHROPIC_API_KEY" in errors[0].getMessage() and SECRET not in errors[0].getMessage()
+    assert (
+        errors
+        and "ANTHROPIC_API_KEY" in errors[0].getMessage()
+        and SECRET not in errors[0].getMessage()
+    )

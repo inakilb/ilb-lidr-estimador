@@ -9,7 +9,13 @@ from app.routers.estimations import EstimationRequest
 from helpers import REPO_ROOT
 
 FILES = sorted((REPO_ROOT / "transcripciones").glob("*.json"))
-EXPECTED = {"curso-landing.json", "tienda-vinos.json", "no-es-proyecto.json", "vacia.json", "inyeccion.json"}
+EXPECTED = {
+    "curso-landing.json",
+    "tienda-vinos.json",
+    "no-es-proyecto.json",
+    "vacia.json",
+    "inyeccion.json",
+}
 
 
 def test_expected_files_present():
@@ -29,4 +35,6 @@ def test_non_empty_files_accepted_by_schema(path):
 
 def test_empty_file_rejected_by_schema():
     with pytest.raises(ValidationError):
-        EstimationRequest.model_validate_json((REPO_ROOT / "transcripciones" / "vacia.json").read_text(encoding="utf-8"))
+        EstimationRequest.model_validate_json(
+            (REPO_ROOT / "transcripciones" / "vacia.json").read_text(encoding="utf-8")
+        )

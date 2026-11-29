@@ -14,7 +14,7 @@ Service errors are mapped to HTTP status codes:
 """
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -71,14 +71,18 @@ class TokenUsage(BaseModel):
     input_tokens: int = Field(description="Uncached input tokens.")
     output_tokens: int = Field(description="Output tokens, including any reasoning tokens.")
     cache_read_input_tokens: int = Field(description="Input tokens read from the prompt cache.")
-    cache_creation_input_tokens: int = Field(description="Input tokens written to the prompt cache.")
+    cache_creation_input_tokens: int = Field(
+        description="Input tokens written to the prompt cache."
+    )
 
 
 class EstimationResponse(BaseModel):
     """Generated estimation plus metadata of the LLM call."""
 
     estimation: str = Field(description="The estimation in Markdown (in Spanish).")
-    model: str = Field(description="Model that generated the estimation.", examples=["claude-haiku-4-5"])
+    model: str = Field(
+        description="Model that generated the estimation.", examples=["claude-haiku-4-5"]
+    )
     provider: str = Field(description="LLM provider.", examples=["anthropic"])
     usage: TokenUsage
     estimated_cost_usd: float | None = Field(
@@ -100,7 +104,7 @@ class EstimationResponse(BaseModel):
                 cache_creation_input_tokens=result.cache_creation_input_tokens,
             ),
             estimated_cost_usd=result.estimated_cost_usd,
-            generated_at=datetime.now(timezone.utc),
+            generated_at=datetime.now(UTC),
         )
 
 
@@ -152,8 +156,14 @@ def _to_http_exception(error: LLMServiceError) -> HTTPException:
         "(CAG) and returns the generated estimation in Spanish, with token usage and cost."
     ),
     responses={
-        status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": ErrorResponse, "description": "Service misconfigured."},
-        status.HTTP_501_NOT_IMPLEMENTED: {"model": ErrorResponse, "description": "LLM provider not implemented."},
+        status.HTTP_500_INTERNAL_SERVER_ERROR: {
+            "model": ErrorResponse,
+            "description": "Service misconfigured.",
+        },
+        status.HTTP_501_NOT_IMPLEMENTED: {
+            "model": ErrorResponse,
+            "description": "LLM provider not implemented.",
+        },
         status.HTTP_502_BAD_GATEWAY: {
             "model": ErrorResponse,
             "description": "The LLM provider failed (invalid key, no credits, model not found) "

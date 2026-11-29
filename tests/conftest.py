@@ -10,11 +10,18 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-import app.config as config
-import app.services.llm_service as llm_service
+from app import config
+from app.services import llm_service
 from helpers import REPO_ROOT, FakeLLMClient, anthropic_response, make_settings, openai_response
 
-CONFIG_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LLM_PROVIDER", "LLM_MODEL", "APP_ENV", "LOG_LEVEL")
+CONFIG_VARS = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "LLM_PROVIDER",
+    "LLM_MODEL",
+    "APP_ENV",
+    "LOG_LEVEL",
+)
 
 
 @pytest.fixture(autouse=True)

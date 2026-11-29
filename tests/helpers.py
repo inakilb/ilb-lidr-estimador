@@ -23,7 +23,10 @@ def make_settings(**overrides: Any) -> Settings:
 
 
 def make_openai_settings(**overrides: Any) -> Settings:
-    values: dict[str, Any] = {"llm_provider": "openai", "openai_api_key": SecretStr(FAKE_OPENAI_KEY)}
+    values: dict[str, Any] = {
+        "llm_provider": "openai",
+        "openai_api_key": SecretStr(FAKE_OPENAI_KEY),
+    }
     values.update(overrides)
     return make_settings(**values)
 
@@ -50,7 +53,12 @@ def anthropic_response(
         cache_creation_input_tokens=cache_write,
     )
     return SimpleNamespace(
-        content=content, stop_reason=stop_reason, stop_details=stop_details, usage=usage, model="snapshot", _request_id="req_test"
+        content=content,
+        stop_reason=stop_reason,
+        stop_details=stop_details,
+        usage=usage,
+        model="snapshot",
+        _request_id="req_test",
     )
 
 
@@ -65,7 +73,11 @@ def openai_response(
     completion_tokens: int = 900,
 ) -> SimpleNamespace:
     details = SimpleNamespace(cached_tokens=cached, cache_write_tokens=cache_write)
-    usage = SimpleNamespace(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, prompt_tokens_details=details)
+    usage = SimpleNamespace(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        prompt_tokens_details=details,
+    )
     message = SimpleNamespace(content=content, refusal=refusal)
     choice = SimpleNamespace(finish_reason=finish_reason, message=message)
     return SimpleNamespace(choices=[choice], usage=usage, id="chatcmpl_test", model="gpt-snapshot")
@@ -97,10 +109,19 @@ class FakeLLMClient:
 # --------------------------------------------------------------------------- SDK errors
 
 
-def status_error(sdk_error_cls: type, status_code: int, *, message: str = "boom", body: Any = None, url: str = "https://api.test/v1"):
+def status_error(
+    sdk_error_cls: type,
+    status_code: int,
+    *,
+    message: str = "boom",
+    body: Any = None,
+    url: str = "https://api.test/v1",
+):
     """Build an SDK APIStatusError subclass instance (anthropic or openai) for a given status."""
     request = httpx2.Request("POST", url)
-    response = httpx2.Response(status_code, request=request, headers={"request-id": "req_x", "x-request-id": "req_x"})
+    response = httpx2.Response(
+        status_code, request=request, headers={"request-id": "req_x", "x-request-id": "req_x"}
+    )
     return sdk_error_cls(message, response=response, body=body)
 
 

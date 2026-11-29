@@ -7,7 +7,11 @@ import yaml
 from helpers import REPO_ROOT
 
 DOCKERFILE = (REPO_ROOT / "Dockerfile").read_text()
-DOCKERIGNORE = {line.strip() for line in (REPO_ROOT / ".dockerignore").read_text().splitlines() if line.strip() and not line.startswith("#")}
+DOCKERIGNORE = {
+    line.strip()
+    for line in (REPO_ROOT / ".dockerignore").read_text().splitlines()
+    if line.strip() and not line.startswith("#")
+}
 COMPOSE = yaml.safe_load((REPO_ROOT / "docker-compose.yml").read_text())
 
 
@@ -24,7 +28,9 @@ def test_multi_stage_python_311_slim():
 
 def test_uv_pinned_and_locked_sync():
     uv_copy = next(line for line in instructions("COPY") if "astral-sh/uv" in line)
-    assert re.search(r"astral-sh/uv:\d+\.\d+\.\d+ ", uv_copy), "uv image must be pinned to a version"
+    assert re.search(r"astral-sh/uv:\d+\.\d+\.\d+ ", uv_copy), (
+        "uv image must be pinned to a version"
+    )
     assert "uv sync --locked --no-dev --no-install-project" in DOCKERFILE
 
 
@@ -36,7 +42,7 @@ def test_runs_as_non_root_before_cmd():
 
 
 def test_healthcheck_requires_status_ok():
-    healthcheck = DOCKERFILE.split("HEALTHCHECK", 1)[1].split("\nCMD [\"uvicorn\"", 1)[0]
+    healthcheck = DOCKERFILE.split("HEALTHCHECK", 1)[1].split('\nCMD ["uvicorn"', 1)[0]
     assert "/health" in healthcheck and "status" in healthcheck and "'ok'" in healthcheck
     assert "curl" not in healthcheck
 
@@ -49,7 +55,7 @@ def test_uvicorn_command_and_port():
 def test_no_env_file_or_secrets_in_image():
     copies = " ".join(instructions("COPY"))
     assert ".env" not in copies
-    assert not re.search(r"^ENV .*(API_KEY|LLM_PROVIDER|LLM_MODEL)", DOCKERFILE, re.M)
+    assert not re.search(r"^ENV .*(API_KEY|LLM_PROVIDER|LLM_MODEL)", DOCKERFILE, re.MULTILINE)
 
 
 def test_dockerignore_keeps_secrets_and_noise_out():

@@ -34,14 +34,16 @@ def test_required_path_exists(path):
 
 @pytest.mark.parametrize("package", PACKAGES)
 def test_every_package_has_init(package):
-    assert (REPO_ROOT / package / "__init__.py").is_file(), f"package without __init__.py: {package}"
+    assert (REPO_ROOT / package / "__init__.py").is_file(), (
+        f"package without __init__.py: {package}"
+    )
 
 
 def test_required_modules_import():
-    import app.config  # noqa: F401
-    import app.context.examples  # noqa: F401
-    import app.main  # noqa: F401
-    import app.routers.estimations  # noqa: F401
+    import app.config
+    import app.context.examples
+    import app.main
+    import app.routers.estimations
     import app.services.llm_service  # noqa: F401
 
 
@@ -49,14 +51,24 @@ def test_requires_python_311():
     assert 'requires-python = ">=3.11"' in (REPO_ROOT / "pyproject.toml").read_text()
 
 
-@pytest.mark.skipif(shutil.which("git") is None or not (REPO_ROOT / ".git").exists(), reason="needs git and a git checkout")
+@pytest.mark.skipif(
+    shutil.which("git") is None or not (REPO_ROOT / ".git").exists(),
+    reason="needs git and a git checkout",
+)
 def test_env_file_is_gitignored():
-    result = subprocess.run(["git", "check-ignore", "-q", ".env"], cwd=REPO_ROOT)
+    result = subprocess.run(["git", "check-ignore", "-q", ".env"], cwd=REPO_ROOT, check=False)
     assert result.returncode == 0, ".env is not ignored by git"
 
 
 def test_env_example_has_only_empty_values():
-    expected = {"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LLM_PROVIDER", "LLM_MODEL", "APP_ENV", "LOG_LEVEL"}
+    expected = {
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "LLM_PROVIDER",
+        "LLM_MODEL",
+        "APP_ENV",
+        "LOG_LEVEL",
+    }
     found = {}
     for line in (REPO_ROOT / ".env.example").read_text().splitlines():
         line = line.strip()
@@ -64,7 +76,9 @@ def test_env_example_has_only_empty_values():
             key, _, value = line.partition("=")
             found[key.strip()] = value.strip()
     assert set(found) == expected
-    assert all(value == "" for value in found.values()), f"non-empty values in .env.example: {found}"
+    assert all(value == "" for value in found.values()), (
+        f"non-empty values in .env.example: {found}"
+    )
 
 
 def test_extra_folders_do_not_break_structure():
