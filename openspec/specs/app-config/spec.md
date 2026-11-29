@@ -8,7 +8,7 @@ Defines how the estimator service loads its configuration: the sources and their
 
 ### Requirement: Settings loaded from environment and .env
 
-`app/config.py` SHALL define a Pydantic `BaseSettings` class that reads `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `APP_ENV` and `LOG_LEVEL` from process environment variables and from a `.env` file at the repository root. Process environment variables SHALL take precedence over `.env`. Variable names SHALL be case-insensitive, and unknown variables SHALL be ignored.
+`app/config.py` SHALL define a Pydantic `BaseSettings` class that reads `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `APP_ENV`, `LOG_LEVEL` and `CORS_ALLOWED_ORIGINS` from process environment variables and from a `.env` file at the repository root. Process environment variables SHALL take precedence over `.env`. Variable names SHALL be case-insensitive, and unknown variables SHALL be ignored.
 
 #### Scenario: Values read from .env
 
@@ -103,12 +103,12 @@ The settings SHALL be obtained through a `get_settings()` function that builds t
 
 ### Requirement: Environment template and ignored secrets file
 
-The repository SHALL contain a committed `.env.example` listing all six variables with empty values. `.env` SHALL be listed in `.gitignore`.
+The repository SHALL contain a committed `.env.example` listing all seven variables with empty values. `.env` SHALL be listed in `.gitignore`.
 
 #### Scenario: Template is complete
 
 - **WHEN** `.env.example` is read
-- **THEN** it defines `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `APP_ENV` and `LOG_LEVEL`, each with an empty value
+- **THEN** it defines `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `APP_ENV`, `LOG_LEVEL` and `CORS_ALLOWED_ORIGINS`, each with an empty value
 
 #### Scenario: .env is ignored
 
