@@ -15,14 +15,14 @@ Service errors are mapped to HTTP status codes:
 - invalid configuration -> 500
 """
 
-import logging
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import ValidationError
 
 from app.config import Settings, describe_config_error, get_settings
+from app.logging_config import get_logger
 from app.schemas.estimation import ErrorResponse, EstimationRequest, EstimationResponse
 from app.services.llm_service import (
+    IncompleteEstimationError,
     LLMServiceError,
     LLMUpstreamError,
     UnsupportedModelError,
@@ -30,7 +30,11 @@ from app.services.llm_service import (
     generate_estimation,
 )
 
-logger = logging.getLogger(__name__)
+log = get_logger(__name__)
+
+# The service already logs these failures (llm_request_failed, estimation_incomplete) with
+# their details; the router only records the HTTP mapping for them.
+_LOGGED_BY_SERVICE = (LLMUpstreamError, IncompleteEstimationError)
 
 router = APIRouter(tags=["estimations"])
 
@@ -46,7 +50,7 @@ def settings_dependency() -> Settings:
         return get_settings()
     except ValidationError as e:
         problems = describe_config_error(e)
-        logger.error("Invalid configuration: %s", problems)
+        log.error("invalid_configuration", problems=problems)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Service misconfigured: {problems}",
@@ -65,7 +69,10 @@ def _to_http_exception(error: LLMServiceError) -> HTTPException:
         headers = {"Retry-After": str(RETRY_AFTER_SECONDS)}
     else:  # non-retryable upstream failure or incomplete estimation
         status_code = status.HTTP_502_BAD_GATEWAY
-    logger.warning("Estimation failed (%d): %s", status_code, error)
+    details = {} if isinstance(error, _LOGGED_BY_SERVICE) else {"error": str(error)}
+    log.warning(
+        "estimation_failed", status_code=status_code, error_type=type(error).__name__, **details
+    )
     return HTTPException(status_code=status_code, detail=str(error), headers=headers)
 
 

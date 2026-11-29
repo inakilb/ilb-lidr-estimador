@@ -1,12 +1,13 @@
 """FastAPI application: CAG software estimator.
 
 Mounts the estimations router under `/api/v1`, exposes `GET /health`, redirects `/` to
-the Swagger UI at `/docs`, and configures logging from `LOG_LEVEL` at startup.
+the Swagger UI at `/docs`, and configures structured logging at startup (JSON when
+`APP_ENV=production`, console otherwise; see `app.logging_config`). Every request gets a
+request ID (`app.middleware`).
 
 Run from the repository root: `uv run uvicorn app.main:app --reload`.
 """
 
-import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -16,6 +17,8 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from app.config import describe_config_error, get_settings
+from app.logging_config import configure_logging, get_logger
+from app.middleware import RequestIDMiddleware
 from app.routers import estimations
 
 APP_VERSION = "0.1.0"  # keep in sync with pyproject.toml
@@ -38,32 +41,33 @@ seleccionables con `LLM_PROVIDER` y `LLM_MODEL`. `GET /health` muestra el estado
 y la configuración del LLM, sin llamarlo.
 """
 
-logger = logging.getLogger("app")
+log = get_logger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-    """Configure logging from LOG_LEVEL at startup; start anyway if the configuration is invalid."""
-    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    """Configure logging from the settings at startup; start anyway if they are invalid."""
     try:
         settings = get_settings()
     except ValidationError as e:
-        logger.setLevel(logging.INFO)
-        logger.error(
-            "Invalid configuration, estimations will fail until it is fixed: %s",
-            describe_config_error(e),
+        configure_logging("development", "INFO")
+        log.error(
+            "invalid_configuration",
+            problems=describe_config_error(e),
+            note="estimations will fail until the configuration is fixed",
         )
     else:
-        logger.setLevel(settings.log_level)
-        logger.info(
-            "Starting v%s (env=%s, provider=%s, model=%s, log_level=%s)",
-            APP_VERSION,
-            settings.app_env,
-            settings.llm_provider,
-            settings.llm_model,
-            settings.log_level,
+        configure_logging(settings.app_env, settings.log_level)
+        log.info(
+            "app_started",
+            version=APP_VERSION,
+            environment=settings.app_env,
+            provider=settings.llm_provider,
+            model=settings.llm_model,
+            log_level=settings.log_level,
         )
     yield
+    log.info("app_stopped")
 
 
 app = FastAPI(
@@ -72,6 +76,9 @@ app = FastAPI(
     version=APP_VERSION,
     lifespan=lifespan,
 )
+
+# Outermost user middleware: every request (preflights and errors included) gets an ID.
+app.add_middleware(RequestIDMiddleware)
 
 app.include_router(estimations.router, prefix=API_PREFIX)
 

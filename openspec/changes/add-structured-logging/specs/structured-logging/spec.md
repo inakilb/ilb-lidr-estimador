@@ -22,9 +22,9 @@ The application SHALL log at least these events:
 | `invalid_configuration` | ERROR | `problems` (variable names and reasons, no values) |
 | `estimation_generated` | INFO | `provider`, `model`, `model_snapshot`, `provider_request_id`, `stop_reason`, `use_examples`, `transcription_chars`, `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `cost_usd`, `llm_duration_ms` |
 | `estimation_evaluated` | INFO | `is_estimation`, `score`, `failed` |
-| `estimation_incomplete` | WARNING | the same fields as `estimation_generated`, plus `reason` (`truncated` or `refused`) |
-| `llm_request_failed` | WARNING | `provider`, `model`, `error_type` (the service error class), `upstream_status` (when the provider returned one), `retry_after` (when given), `error`, `llm_duration_ms` |
-| `estimation_failed` | WARNING | `status_code`, `error_type` |
+| `estimation_incomplete` | WARNING | the same fields as `estimation_generated`, plus `reason` (`truncated`, `refused` or `empty`) |
+| `llm_request_failed` | WARNING | `provider`, `model`, `error_type` (the service error class), `retryable`, `upstream_status` (when the provider returned one), `retry_after` (when given), `error`, `llm_duration_ms` |
+| `estimation_failed` | WARNING | `status_code`, `error_type`, and `error` (the message) only for errors the service did not already log (an unsupported model or provider) |
 
 A provider failure SHALL produce exactly one `llm_request_failed` event (in the service) and one `estimation_failed` event (in the router, for the HTTP mapping), not two descriptions of the same failure. `llm_duration_ms` SHALL measure only the provider call, with a monotonic clock.
 
@@ -35,7 +35,7 @@ A provider failure SHALL produce exactly one `llm_request_failed` event (in the 
 
 #### Scenario: Cost logged for an incomplete answer
 
-- **WHEN** the provider's answer is truncated (`max_tokens` or `length`) or refused
+- **WHEN** the provider's answer is truncated (`max_tokens` or `length`), refused, or empty
 - **THEN** an `estimation_incomplete` event is logged with the token counts, `cost_usd` and `reason`, before the 502 is returned
 
 #### Scenario: Provider failure logged once

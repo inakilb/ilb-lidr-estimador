@@ -20,12 +20,17 @@ adding a model of an existing provider means adding one entry there.
 To add a provider (e.g. Gemini): add it to `LLMProvider` and its API key in `app/config.py`,
 add its default model, name pattern and models to `app.model_catalog`, write a
 `_generate_with_<name>(transcription, settings)` function that returns `_build_result(...)`
-and register it in `PROVIDERS`.
+(with a `CallInfo` describing the call) and register it in `PROVIDERS`.
+
+Logged events (structlog, see `app.logging_config`): `llm_request_started` (debug),
+`estimation_generated`, `estimation_evaluated`, `estimation_incomplete` (truncated, refused
+or empty answers, with their tokens and cost: they are billed too) and `llm_request_failed`.
+Never the API key or the transcription text.
 """
 
-import logging
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import lru_cache
 from types import ModuleType
 
@@ -35,9 +40,10 @@ import openai
 from app import model_catalog
 from app.config import Settings, get_settings
 from app.context.examples import ESTIMATION_EXAMPLES
+from app.logging_config import get_logger
 from app.services.evaluation import EstimationEvaluation, evaluate_estimation
 
-logger = logging.getLogger(__name__)
+log = get_logger(__name__)
 
 MAX_TOKENS = 16000
 REQUEST_TIMEOUT_SECONDS = 60.0
@@ -177,53 +183,94 @@ def estimate_cost_usd(
     return round(cost, 6)
 
 
+@dataclass(frozen=True)
+class CallInfo:
+    """Metadata of one provider call, logged with its outcome (never the prompt or the text)."""
+
+    provider: str
+    model: str
+    model_snapshot: str | None
+    provider_request_id: str | None
+    stop_reason: str | None
+    transcription_chars: int
+    llm_duration_ms: float
+
+
+def _elapsed_ms(start: float) -> float:
+    return round((time.perf_counter() - start) * 1000, 1)
+
+
 def _build_result(
     estimation: str,
     *,
-    model: str,
-    provider: str,
+    call: CallInfo,
     input_tokens: int,
     output_tokens: int,
     cache_read_input_tokens: int,
     cache_creation_input_tokens: int,
     use_examples: bool = True,
     evaluate: bool = True,
+    incomplete: tuple[str, str] | None = None,
 ) -> EstimationResult:
-    """Validate the text, compute the cost, evaluate it (unless skipped), log and build the result."""
-    estimation = estimation.strip()
-    if not estimation:
-        raise IncompleteEstimationError("The model returned no text.")
+    """Compute the cost, log the call, check the answer, evaluate it and build the result.
+
+    `incomplete` is `(reason, message)` when the provider reported a truncated or refused
+    answer. The cost is computed and logged first, because incomplete answers are billed too;
+    then `IncompleteEstimationError(message)` is raised.
+    """
     tokens = {
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "cache_read_input_tokens": cache_read_input_tokens,
         "cache_creation_input_tokens": cache_creation_input_tokens,
     }
-    cost = estimate_cost_usd(model, **tokens)
-    logger.info(
-        "Estimation generated: provider=%s, model=%s, use_examples=%s, tokens=%s, cost_usd=%s",
-        provider,
-        model,
-        use_examples,
-        tokens,
-        cost,
-    )
+    cost = estimate_cost_usd(call.model, **tokens)
+    fields = {**asdict(call), "use_examples": use_examples, **tokens, "cost_usd": cost}
+
+    estimation = estimation.strip()
+    if incomplete is None and not estimation:
+        incomplete = ("empty", "The model returned no text.")
+    if incomplete is not None:
+        reason, message = incomplete
+        log.warning("estimation_incomplete", reason=reason, **fields)
+        raise IncompleteEstimationError(message)
+
+    log.info("estimation_generated", **fields)
     evaluation = evaluate_estimation(estimation) if evaluate else None
     if evaluation is not None:
-        logger.info(
-            "Estimation evaluation: is_estimation=%s, score=%s, failed=%s",
-            evaluation.is_estimation,
-            evaluation.score,
-            evaluation.failed,
+        log.info(
+            "estimation_evaluated",
+            is_estimation=evaluation.is_estimation,
+            score=evaluation.score,
+            failed=evaluation.failed,
         )
     return EstimationResult(
         estimation=estimation,
-        model=model,
-        provider=provider,
+        model=call.model,
+        provider=call.provider,
         estimated_cost_usd=cost,
         use_examples=use_examples,
         evaluation=evaluation,
         **tokens,
+    )
+
+
+def _log_request_failed(
+    error: "LLMUpstreamError", cause: Exception, *, provider: str, model: str, start: float
+) -> None:
+    """Log one `llm_request_failed` event for a classified provider failure."""
+    response = getattr(cause, "response", None)
+    retry_after = response.headers.get("retry-after") if response is not None else None
+    log.warning(
+        "llm_request_failed",
+        provider=provider,
+        model=model,
+        error_type=type(error).__name__,
+        retryable=error.retryable,
+        upstream_status=error.status_code,
+        retry_after=retry_after,
+        error=str(error),
+        llm_duration_ms=_elapsed_ms(start),
     )
 
 
@@ -340,10 +387,16 @@ def _generate_with_anthropic(
     model = settings.llm_model
     api_key = settings.anthropic_api_key.get_secret_value()  # validated by Settings
     user_message = build_user_message(transcription)
-    logger.debug(
-        "Requesting estimation: model=%s, transcription=%d chars", model, len(user_message)
+    transcription_chars = len(transcription.strip())
+    log.debug(
+        "llm_request_started",
+        provider="anthropic",
+        model=model,
+        use_examples=use_examples,
+        transcription_chars=transcription_chars,
     )
 
+    start = time.perf_counter()
     try:
         response = _anthropic_client(api_key).messages.create(
             model=model,
@@ -360,29 +413,33 @@ def _generate_with_anthropic(
         )
     except anthropic.APIError as e:
         error = _upstream_error(e, anthropic)
-        logger.warning("Estimation request failed: %s", error)
+        _log_request_failed(error, e, provider="anthropic", model=model, start=start)
         raise error from e
-
-    logger.debug(
-        "Response: request=%s, snapshot=%s, stop=%s",
-        response._request_id,
-        response.model,
-        response.stop_reason,
+    call = CallInfo(
+        provider="anthropic",
+        model=model,
+        model_snapshot=getattr(response, "model", None),
+        # `_request_id` is the SDK's documented way to read the request-id header.
+        provider_request_id=getattr(response, "_request_id", None),
+        stop_reason=response.stop_reason,
+        transcription_chars=transcription_chars,
+        llm_duration_ms=_elapsed_ms(start),
     )
 
+    incomplete = None
     if response.stop_reason == "max_tokens":
-        raise IncompleteEstimationError("The estimation was truncated (max_tokens reached).")
-    if response.stop_reason == "refusal":
+        incomplete = ("truncated", "The estimation was truncated (max_tokens reached).")
+    elif response.stop_reason == "refusal":
         category = (
             getattr(response.stop_details, "category", None) if response.stop_details else None
         )
-        raise IncompleteEstimationError(f"The model declined the request (category: {category}).")
+        incomplete = ("refused", f"The model declined the request (category: {category}).")
 
     usage = response.usage
     return _build_result(
         "".join(block.text for block in response.content if block.type == "text"),
-        model=model,
-        provider="anthropic",
+        call=call,
+        incomplete=incomplete,
         input_tokens=usage.input_tokens,
         output_tokens=usage.output_tokens,
         cache_read_input_tokens=usage.cache_read_input_tokens or 0,
@@ -411,10 +468,16 @@ def _generate_with_openai(
     model = settings.llm_model
     api_key = settings.openai_api_key.get_secret_value()  # validated by Settings
     user_message = build_user_message(transcription)
-    logger.debug(
-        "Requesting estimation: model=%s, transcription=%d chars", model, len(user_message)
+    transcription_chars = len(transcription.strip())
+    log.debug(
+        "llm_request_started",
+        provider="openai",
+        model=model,
+        use_examples=use_examples,
+        transcription_chars=transcription_chars,
     )
 
+    start = time.perf_counter()
     try:
         response = _openai_client(api_key).chat.completions.create(
             model=model,
@@ -430,20 +493,24 @@ def _generate_with_openai(
         )
     except openai.APIError as e:
         error = _upstream_error(e, openai)
-        logger.warning("Estimation request failed: %s", error)
+        _log_request_failed(error, e, provider="openai", model=model, start=start)
         raise error from e
-
     choice = response.choices[0]
-    logger.debug(
-        "Response: id=%s, snapshot=%s, finish=%s", response.id, response.model, choice.finish_reason
+    call = CallInfo(
+        provider="openai",
+        model=model,
+        model_snapshot=getattr(response, "model", None),
+        provider_request_id=getattr(response, "id", None),
+        stop_reason=choice.finish_reason,
+        transcription_chars=transcription_chars,
+        llm_duration_ms=_elapsed_ms(start),
     )
 
+    incomplete = None
     if choice.finish_reason == "length":
-        raise IncompleteEstimationError(
-            "The estimation was truncated (max_completion_tokens reached)."
-        )
-    if choice.finish_reason == "content_filter" or choice.message.refusal:
-        raise IncompleteEstimationError("The model declined the request.")
+        incomplete = ("truncated", "The estimation was truncated (max_completion_tokens reached).")
+    elif choice.finish_reason == "content_filter" or choice.message.refusal:
+        incomplete = ("refused", "The model declined the request.")
 
     # prompt_tokens includes cached tokens: report only the uncached part as input.
     usage = response.usage
@@ -452,8 +519,8 @@ def _generate_with_openai(
     cache_write = (getattr(details, "cache_write_tokens", None) or 0) if details else 0
     return _build_result(
         choice.message.content or "",
-        model=model,
-        provider="openai",
+        call=call,
+        incomplete=incomplete,
         input_tokens=usage.prompt_tokens - cached - cache_write,
         output_tokens=usage.completion_tokens,
         cache_read_input_tokens=cached,

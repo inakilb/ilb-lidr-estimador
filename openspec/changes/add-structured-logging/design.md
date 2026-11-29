@@ -40,13 +40,14 @@
 
   The renderer is `JSONRenderer()` when `APP_ENV == "production"`, otherwise `ConsoleRenderer(colors=<stdout is a TTY>)`, so files and CI logs don't get colour codes.
 - **`app/logging_config.py: configure_logging(app_env, log_level)`**, which is idempotent:
-  - it replaces the root handlers, so `--reload` and tests don't stack handlers;
+  - it replaces only the handler it installed before (a marked `StreamHandler` subclass), so `--reload` and tests don't stack handlers and pytest's capture handler keeps working;
   - it sets the root logger to WARNING and `app` to `log_level`;
   - it clears the handlers on `uvicorn` and `uvicorn.error` and lets them propagate to root;
   - it disables `uvicorn.access`, since `request_completed` replaces it.
 
   `lifespan` calls it with the settings, or with `("development", "INFO")` when the configuration is invalid, and then logs `invalid_configuration`.
-- **Loggers in our modules:** `structlog.stdlib.get_logger(__name__)`, so the names stay `app.services.llm_service` and so on, which keeps the `app` level hierarchy and the `logger` field meaningful.
+- **Loggers in our modules:** `app.logging_config.get_logger(__name__)`, a thin wrapper over `structlog.stdlib.get_logger`, so the names stay `app.services.llm_service` and so on, which keeps the `app` level hierarchy and the `logger` field meaningful.
+  - Found during implementation: `logging_config` calls `structlog.configure` when it is imported, so events reach the standard library (and pytest's `caplog`) even in code paths that never run the app's startup, such as service unit tests. `configure_logging` only adds the handler and levels.
   - The call sites become `log.info("estimation_generated", ...)` and similar, with snake_case event names.
   - `logging.getLogger("app")` in `main.py` stays only to set the level.
 - **Request ID middleware** (`app/middleware.py`), a small pure ASGI middleware rather than `BaseHTTPMiddleware`, which buffers responses:
@@ -67,10 +68,12 @@
 - **Dependency:** `uv add structlog` (a current release, pinned by `uv.lock`), then the documented `uv export` to regenerate `requirements.txt`, which CI checks.
 
 - **Logging gaps closed in the same change** (found by reviewing every log call):
-  - **Unexpected errors:** today an unmapped exception reaches uvicorn as a bare "Exception in ASGI application". A FastAPI `exception_handler(Exception)` logs `unhandled_exception` with `log.exception(...)`, which records the traceback and the request ID from the context, and returns `500 {"detail": "Internal server error"}` without the exception text. The handler runs inside the request ID middleware, so the response still gets `X-Request-ID` and `request_completed` sees the 500. The middleware also wraps the inner call in `try/finally`, so `request_completed` is logged even if something escapes.
+  - **Unexpected errors:** today an unmapped exception reaches uvicorn as a bare "Exception in ASGI application". The request ID middleware catches it, logs `unhandled_exception` with `log.exception(...)` (traceback and request ID), and answers `500 {"detail": "Internal server error."}` without the exception text, with `X-Request-ID`. `request_completed` is logged in a `finally`.
+    - Found during implementation: a FastAPI `exception_handler(Exception)`, the first idea, doesn't work here. Starlette runs it in `ServerErrorMiddleware`, which sits **outside** every user middleware, so its response would miss `X-Request-ID`, the request ID would already be unbound, and Starlette would re-raise to uvicorn, logging the traceback a second time. Handling it in our outermost middleware avoids all three.
   - **Cost on incomplete answers:** `_build_result` currently raises on truncation or refusal before computing the cost. The check moves after the token and cost calculation, logs `estimation_incomplete`, then raises the same `IncompleteEstimationError`. The API response is unchanged.
   - **LLM call duration and provider metadata:** each provider function measures the call with `time.perf_counter()` and passes `llm_duration_ms`, `provider_request_id` (`response._request_id` for Anthropic, `response.id` for OpenAI), `model_snapshot` (`response.model`) and `stop_reason` into the result logging. They move from DEBUG to INFO. `transcription_chars` replaces the DEBUG "Requesting estimation" line, and the request is logged at DEBUG as `llm_request_started`.
-  - **One event per provider failure:** the service logs `llm_request_failed` with the classified error. The router's `estimation_failed` keeps only `status_code` and `error_type`, so the message isn't repeated.
+  - **One event per provider failure:** the service logs `llm_request_failed` with the classified error. The router's `estimation_failed` keeps only `status_code` and `error_type` for the failures the service already logged (upstream and incomplete), so the message isn't repeated. For an unsupported model or provider, which the service rejects without logging, `estimation_failed` also carries `error`, or the reason would be lost.
+  - An empty answer is also an `estimation_incomplete` (`reason: empty`): it is billed like the other two.
   - **SDK retries:** both SDKs log retries only at INFO in `anthropic._base_client` and `openai._base_client`. Their other messages there are DEBUG (checked in anthropic 2.12 and openai 3.57), so those two loggers are set to INFO while the `anthropic`, `openai` and `httpx2` parents stay at WARNING.
   - **Shutdown:** `lifespan` logs `app_stopped` after `yield`.
 

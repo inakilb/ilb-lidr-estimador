@@ -47,6 +47,8 @@ app/
   main.py                 FastAPI app: title/description, GET /health, includes estimations router with prefix /api/v1
   config.py               pydantic-settings Settings loaded from .env (see step 2 for the variables)
   model_catalog.py        LLM model catalog: per model provider/prices/request options; per provider default model and name pattern (extra)
+  logging_config.py       structlog setup: JSON when APP_ENV=production, console otherwise, one format for app/uvicorn/SDK loggers; get_logger() (extra)
+  middleware.py           request ID ASGI middleware: X-Request-ID, request_completed, unhandled_exception -> generic 500 (extra)
   routers/__init__.py
   routers/estimations.py  POST /api/v1/estimate (router, settings dependency, HTTP error mapping)
   schemas/__init__.py
@@ -74,6 +76,7 @@ Request flow: router → `llm_service` → messages `[system]` (expert software 
 
 - Providers: **Anthropic (`claude-haiku-4-5`) is the default and the first one implemented**, because the user only has an Anthropic API key for now. `claude-haiku-5-5` is supported as an opt-in alternative (`LLM_MODEL=claude-haiku-5-5`): it is cheaper, has thinking on by default, and the service sends it `effort: low`. OpenAI (`gpt-4o-mini`, `LLM_PROVIDER=openai`) is implemented and verified live. `gpt-4o-mini` is deprecated by OpenAI but stays the default as the course model; `gpt-6-luna` is supported as an opt-in alternative (`LLM_MODEL=gpt-6-luna`, sent with `reasoning_effort: low`). Every model (provider, prices, request options) and each provider's default model and name pattern live in `app/model_catalog.py`: adding a model means adding one entry there. An `LLM_MODEL` from the other provider is rejected at startup. Providers are registered in `PROVIDERS` in `app/services/llm_service.py`; Gemini may be added later the same way.
 - Secrets: API keys only come from `.env` via `config.py`, never in code.
+- Logging: structlog over the standard library (`app/logging_config.py`). In app modules use `log = get_logger(__name__)` from `app.logging_config` and log snake_case events with fields (`log.info("estimation_generated", model=..., cost_usd=...)`), not formatted strings. Never log API keys or the transcription text (only lengths). In tests, read events with `helpers.events(caplog, name)`. Every request gets an `X-Request-ID`; unexpected exceptions are logged by the middleware, not by a FastAPI exception handler (Starlette runs that outside user middleware).
 
 ## Exercise steps (one OpenSpec change each, committed per the Workflow cycle)
 

@@ -106,6 +106,15 @@ class FakeLLMClient:
         return self.result
 
 
+# --------------------------------------------------------------------------- log events
+
+
+def events(caplog: Any, name: str | None = None) -> list[dict[str, Any]]:
+    """The structlog events captured by `caplog` (each record's event dict), optionally by name."""
+    found = [r.msg for r in caplog.records if isinstance(r.msg, dict)]
+    return [e for e in found if name is None or e.get("event") == name]
+
+
 # --------------------------------------------------------------------------- SDK errors
 
 
@@ -116,11 +125,14 @@ def status_error(
     message: str = "boom",
     body: Any = None,
     url: str = "https://api.test/v1",
+    headers: dict[str, str] | None = None,
 ):
     """Build an SDK APIStatusError subclass instance (anthropic or openai) for a given status."""
     request = httpx2.Request("POST", url)
     response = httpx2.Response(
-        status_code, request=request, headers={"request-id": "req_x", "x-request-id": "req_x"}
+        status_code,
+        request=request,
+        headers={"request-id": "req_x", "x-request-id": "req_x", **(headers or {})},
     )
     return sdk_error_cls(message, response=response, body=body)
 

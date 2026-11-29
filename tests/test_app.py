@@ -8,7 +8,7 @@ from pydantic import SecretStr
 
 from app import main
 from app.config import Settings
-from helpers import make_settings
+from helpers import events, make_settings
 
 SECRET = "sk-proj-SECRET-VALUE-99"
 
@@ -86,9 +86,6 @@ def test_startup_with_invalid_configuration_falls_back_to_info(monkeypatch, capl
     with caplog.at_level(logging.INFO, logger="app"), TestClient(main.app) as client:
         assert client.get("/health").status_code == 200
         assert logging.getLogger("app").level == logging.INFO
-    errors = [r for r in caplog.records if r.levelno == logging.ERROR and r.name == "app"]
-    assert (
-        errors
-        and "ANTHROPIC_API_KEY" in errors[0].getMessage()
-        and SECRET not in errors[0].getMessage()
-    )
+    errors = events(caplog, "invalid_configuration")
+    assert len(errors) == 1 and errors[0]["level"] == "error" and errors[0]["logger"] == "app.main"
+    assert "ANTHROPIC_API_KEY" in errors[0]["problems"] and SECRET not in str(errors[0])

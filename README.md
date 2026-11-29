@@ -15,6 +15,7 @@ transcripción → inyectar contexto estático (ejemplos) → LLM → estimació
 - Python 3.11, gestionado con [uv](https://docs.astral.sh/uv/)
 - FastAPI + Uvicorn
 - pydantic-settings + python-dotenv para la configuración
+- structlog para los logs estructurados (JSON en producción)
 - LLM: Anthropic (`claude-haiku-4-5`) por defecto. OpenAI (`gpt-4o-mini`) se puede elegir con `LLM_PROVIDER`, y más adelante se añadirán otros proveedores
 
 ## Estructura
@@ -25,6 +26,8 @@ app/
 ├── main.py              # App FastAPI, GET /health, router con prefijo /api/v1
 ├── config.py            # Configuración cargada desde .env
 ├── model_catalog.py     # Catálogo de modelos LLM: proveedor, precios y opciones por modelo
+├── logging_config.py    # Logs estructurados (structlog): JSON o consola según APP_ENV
+├── middleware.py        # X-Request-ID por petición y registro de errores inesperados
 ├── routers/
 │   ├── __init__.py
 │   └── estimations.py   # POST /api/v1/estimate
@@ -111,14 +114,14 @@ docker run --rm -p 8000:8000 --env-file .env estimador-cag
 
 La configuración se carga desde las variables de entorno y desde el archivo `.env` (`app/config.py`). Si una variable está definida en los dos sitios, gana la del entorno. Una variable vacía se trata como no definida y toma su valor por defecto.
 
-| Variable            | Descripción                                  | Valor por defecto                                                     |
-| ------------------- | -------------------------------------------- | --------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY` | API key de Anthropic                         | Sin valor por defecto (obligatoria si se usa Anthropic)               |
-| `OPENAI_API_KEY`    | API key de OpenAI                            | Sin valor por defecto (obligatoria si se usa OpenAI)                  |
-| `LLM_PROVIDER`      | Proveedor a utilizar: `anthropic` o `openai` | `anthropic`                                                           |
-| `LLM_MODEL`         | Modelo a utilizar                            | El modelo económico del proveedor: `claude-haiku-4-5` o `gpt-4o-mini` |
-| `APP_ENV`           | Entorno de ejecución                         | `development`                                                         |
-| `LOG_LEVEL`         | Nivel de logging (`DEBUG` … `CRITICAL`)      | `DEBUG`                                                               |
+| Variable            | Descripción                                       | Valor por defecto                                                     |
+| ------------------- | ------------------------------------------------- | --------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY` | API key de Anthropic                              | Sin valor por defecto (obligatoria si se usa Anthropic)               |
+| `OPENAI_API_KEY`    | API key de OpenAI                                 | Sin valor por defecto (obligatoria si se usa OpenAI)                  |
+| `LLM_PROVIDER`      | Proveedor a utilizar: `anthropic` o `openai`      | `anthropic`                                                           |
+| `LLM_MODEL`         | Modelo a utilizar                                 | El modelo económico del proveedor: `claude-haiku-4-5` o `gpt-4o-mini` |
+| `APP_ENV`           | Entorno de ejecución (`production`: logs en JSON) | `development`                                                         |
+| `LOG_LEVEL`         | Nivel de logging (`DEBUG` … `CRITICAL`)           | `DEBUG`                                                               |
 
 > El enunciado del curso propone OpenAI (`gpt-4o-mini`) como proveedor por defecto. Por ahora este proyecto usa Anthropic, porque es el único proveedor con API key disponible. Con `LLM_PROVIDER=openai` se recupera el comportamiento del enunciado.
 
@@ -304,6 +307,63 @@ La `transcription` es obligatoria, debe tener al menos 50 caracteres (sin contar
 | 501    | El proveedor configurado no está implementado                                                                                                                          | Cambiar `LLM_PROVIDER`                 |
 | 502    | El proveedor falla y reintentar no sirve (API key inválida, sin crédito, modelo inexistente), o la estimación sale incompleta                                          | Revisar la cuenta o la configuración   |
 | 503    | El proveedor no está disponible en este momento (límite de peticiones, sobrecarga, timeout)                                                                            | Reintentar tras `Retry-After` segundos |
+
+## Logs
+
+Los logs son **estructurados** ([structlog](https://www.structlog.org/)). Cada línea es un evento con nombre y campos, en lugar de una frase. El formato depende de `APP_ENV`:
+
+- **`APP_ENV=production`:** un objeto JSON por línea, listo para una herramienta de observabilidad (Loki, ELK, Datadog, CloudWatch…) sin reglas de parseo.
+- **Cualquier otro valor** (por defecto `development`): texto legible en consola, con colores solo si la salida es un terminal.
+
+Todas las líneas comparten el formato: las nuestras, las de uvicorn y las de los SDK de Anthropic y OpenAI. Cada una lleva `timestamp` (ISO 8601, UTC), `level`, `logger` y `event`, además de sus propios campos. Las únicas excepciones son las dos primeras líneas de uvicorn (`Started server process`, `Waiting for application startup`), que se escriben antes de que arranque la aplicación.
+
+**Niveles.** `LOG_LEVEL` controla nuestros logs (`app.*`). Las librerías se quedan en `WARNING`, salvo los reintentos automáticos de los SDK (`Retrying request to … in N seconds`), que se muestran en `INFO` para que una respuesta lenta tenga explicación.
+
+**`X-Request-ID`.** Cada petición recibe un identificador, que se devuelve en la cabecera `X-Request-ID` y aparece en todas las líneas de log de esa petición como `request_id`. Si el cliente envía su propia cabecera `X-Request-ID` con un valor seguro (1–64 letras, números, `-`, `_` o `.`), se reutiliza. Si no, se genera un UUID. Así, un cliente que reporta un error puede dar el identificador y se encuentran todas sus líneas.
+
+### Eventos
+
+| Evento                        | Nivel   | Cuándo y qué incluye                                                                                                                                                                                                                                                                     |
+| ----------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app_started` / `app_stopped` | INFO    | Arranque (versión, entorno, proveedor, modelo, nivel) y parada                                                                                                                                                                                                                           |
+| `invalid_configuration`       | ERROR   | La configuración no es válida: qué variables fallan (nunca sus valores)                                                                                                                                                                                                                  |
+| `request_completed`           | INFO    | Cada petición: método, ruta, código de respuesta y duración (`duration_ms`). Sustituye al log de acceso de uvicorn                                                                                                                                                                       |
+| `llm_request_started`         | DEBUG   | Antes de llamar al LLM: proveedor, modelo, `use_examples` y longitud de la transcripción                                                                                                                                                                                                 |
+| `estimation_generated`        | INFO    | Cada estimación: proveedor, modelo pedido y versión exacta (`model_snapshot`), identificador de la petición en el proveedor (`provider_request_id`, el que pide su soporte), motivo de parada, tokens (caché incluida), coste en USD y duración de la llamada al LLM (`llm_duration_ms`) |
+| `estimation_evaluated`        | INFO    | Resultado de la evaluación automática: `score` y comprobaciones fallidas                                                                                                                                                                                                                 |
+| `estimation_incomplete`       | WARNING | Respuesta cortada, rechazada o vacía, con sus tokens y su **coste**: se factura aunque el cliente reciba un 502                                                                                                                                                                          |
+| `llm_request_failed`          | WARNING | El proveedor falla: tipo de error, código del proveedor, `Retry-After` y duración                                                                                                                                                                                                        |
+| `estimation_failed`           | WARNING | El código HTTP con el que se responde a un error del servicio                                                                                                                                                                                                                            |
+| `unhandled_exception`         | ERROR   | Error inesperado (un bug), con la traza completa. El cliente recibe un 500 genérico, sin detalles internos, pero con su `X-Request-ID`                                                                                                                                                   |
+
+Ejemplo real (`APP_ENV=production`, `transcripciones/curso-landing.json`):
+
+```json
+{
+  "provider": "anthropic",
+  "model": "claude-haiku-4-5",
+  "model_snapshot": "claude-haiku-4-5-20251001",
+  "provider_request_id": "req_011ChXoHsRM5fNojVRw6vZbQ",
+  "stop_reason": "end_turn",
+  "transcription_chars": 280,
+  "llm_duration_ms": 8499.1,
+  "use_examples": true,
+  "input_tokens": 111,
+  "output_tokens": 828,
+  "cache_read_input_tokens": 0,
+  "cache_creation_input_tokens": 6736,
+  "cost_usd": 0.012671,
+  "event": "estimation_generated",
+  "request_id": "dd9b6e1a-69fb-4a8a-9538-3415da0a074d",
+  "logger": "app.services.llm_service",
+  "level": "info",
+  "timestamp": "2026-11-29T19:49:20.911009Z"
+}
+```
+
+**Nunca se registran las API keys ni el texto de la transcripción**, solo su longitud. Un test lo comprueba capturando todos los logs, en nivel DEBUG, de una petición correcta y de una fallida.
+
+Con Docker, los logs salen por la salida estándar del contenedor (`docker compose logs -f`). El health check llama a `/health` cada 30 segundos, así que verás un `request_completed` por cada comprobación.
 
 ## Verificación
 

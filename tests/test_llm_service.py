@@ -14,6 +14,7 @@ from helpers import (
     REPO_ROOT,
     anthropic_response,
     connection_error,
+    events,
     make_openai_settings,
     make_settings,
     openai_response,
@@ -365,7 +366,8 @@ def test_result_carries_the_evaluation_and_logs_it(fake_anthropic, caplog):
         result = svc.generate_estimation(TRANSCRIPTION, make_settings())
     assert result.evaluation == evaluate_estimation(result.estimation)
     assert result.evaluation.failed == ["subtotal", "duration"]
-    assert any("score=0.818" in r.getMessage() for r in caplog.records)
+    [evaluated] = events(caplog, "estimation_evaluated")
+    assert evaluated["score"] == 0.818 and evaluated["failed"] == ["subtotal", "duration"]
 
 
 def test_openai_result_is_evaluated_too(fake_openai):

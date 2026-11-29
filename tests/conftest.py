@@ -4,13 +4,15 @@ Every test runs offline: no `.env` is read, no configuration variables leak in f
 environment, and the LLM SDK clients are replaced by fakes that record their calls.
 """
 
+import logging
 from pathlib import Path
 from typing import Any
 
 import pytest
+import structlog
 from fastapi.testclient import TestClient
 
-from app import config
+from app import config, logging_config
 from app.services import llm_service
 from helpers import REPO_ROOT, FakeLLMClient, anthropic_response, make_settings, openai_response
 
@@ -26,15 +28,29 @@ CONFIG_VARS = (
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """Run each test with no config env vars, in an empty folder (no .env), with fresh caches."""
+    """Run each test with no config env vars, in an empty folder (no .env), with fresh caches
+    and logging state."""
     for var in CONFIG_VARS:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.chdir(tmp_path)
     config.get_settings.cache_clear()
     llm_service.build_system_prompt.cache_clear()
+    structlog.contextvars.clear_contextvars()
     yield
     config.get_settings.cache_clear()
     llm_service.build_system_prompt.cache_clear()
+    structlog.contextvars.clear_contextvars()
+    _reset_logging()
+
+
+def _reset_logging() -> None:
+    """Undo `configure_logging` (run by the app's startup): handler, levels, uvicorn loggers."""
+    root = logging.getLogger()
+    for handler in [h for h in root.handlers if isinstance(h, logging_config._AppHandler)]:
+        root.removeHandler(handler)
+    root.setLevel(logging.WARNING)
+    logging.getLogger("app").setLevel(logging.NOTSET)
+    logging.getLogger(logging_config.UVICORN_ACCESS_LOGGER).disabled = False
 
 
 @pytest.fixture
