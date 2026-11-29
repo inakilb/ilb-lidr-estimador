@@ -43,13 +43,27 @@ MAX_TOKENS = 16000
 REQUEST_TIMEOUT_SECONDS = 60.0
 # Fixed key so OpenAI routes requests sharing the system prompt to the same cache.
 OPENAI_PROMPT_CACHE_KEY = "estimador-cag-system"
+OPENAI_PROMPT_CACHE_KEY_NO_EXAMPLES = "estimador-cag-system-no-examples"
 
-INSTRUCTIONS = """\
+# Opening line of the system prompt, with or without the CAG examples (request option
+# `use_examples`). The rest of the instructions (rules, format, handling) is shared.
+INTRO_WITH_EXAMPLES = """\
 You are an expert software estimator at a Spanish web development agency. You turn \
 the transcription of a meeting with a client into a detailed, realistic estimation, \
 following the example estimations below: same structure, same level of detail, same \
-rules, comparable figures for comparable work.
+rules, comparable figures for comparable work."""
 
+INTRO_WITHOUT_EXAMPLES = """\
+You are an expert software estimator at a Spanish web development agency. You turn \
+the transcription of a meeting with a client into a detailed, realistic estimation, \
+following the rules and the output format below."""
+
+# Shared instructions. The marker below is filled only when the examples are included,
+# so the prompt without examples contains no reference to them.
+EXAMPLES_LANGUAGE_MARKER = "[[EXAMPLES_LANGUAGE_NOTE]]"
+EXAMPLES_LANGUAGE_NOTE = ", even though the examples are in English"
+
+INSTRUCTIONS = """\
 <rules>
 - Break the work down into concrete tasks, each with its hours and cost.
 - Use a single blended rate of 62.5 EUR/h for every task. Use even numbers of hours \
@@ -63,7 +77,7 @@ hours / (FTE x 30 productive hours per week), rounded up.
 </rules>
 
 <output_format>
-- Write the whole estimation in Spanish, even though the examples are in English. \
+- Write the whole estimation in Spanish[[EXAMPLES_LANGUAGE_NOTE]]. \
 Translate task names, assumptions, risks and team roles.
 - Start with a level-2 Markdown title (`## Estimación: <project name>`), then these \
 level-3 sections, in this order and with exactly these headings: `### Desglose de \
@@ -103,6 +117,10 @@ class UnsupportedProviderError(LLMServiceError):
     """The configured provider is not implemented yet."""
 
 
+class UnsupportedModelError(LLMServiceError):
+    """The requested model is not in the catalog or belongs to another provider."""
+
+
 class LLMUpstreamError(LLMServiceError):
     """The LLM API or the connection to it failed."""
 
@@ -131,13 +149,11 @@ class EstimationResult:
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
     estimated_cost_usd: float | None
-    # Automatic evaluation of the estimation text (app.services.evaluation); computed here
-    # when not given, so every result carries it.
+    # Whether the system prompt included the CAG examples (request option `use_examples`).
+    use_examples: bool = True
+    # Automatic evaluation of the estimation text (app.services.evaluation); None when the
+    # request skipped it (request option `evaluate`).
     evaluation: EstimationEvaluation | None = None
-
-    def __post_init__(self) -> None:
-        if self.evaluation is None:
-            object.__setattr__(self, "evaluation", evaluate_estimation(self.estimation))
 
 
 def estimate_cost_usd(
@@ -170,8 +186,10 @@ def _build_result(
     output_tokens: int,
     cache_read_input_tokens: int,
     cache_creation_input_tokens: int,
+    use_examples: bool = True,
+    evaluate: bool = True,
 ) -> EstimationResult:
-    """Validate the estimation text, compute the cost, log the usage and build the result."""
+    """Validate the text, compute the cost, evaluate it (unless skipped), log and build the result."""
     estimation = estimation.strip()
     if not estimation:
         raise IncompleteEstimationError("The model returned no text.")
@@ -183,34 +201,47 @@ def _build_result(
     }
     cost = estimate_cost_usd(model, **tokens)
     logger.info(
-        "Estimation generated: provider=%s, model=%s, tokens=%s, cost_usd=%s",
+        "Estimation generated: provider=%s, model=%s, use_examples=%s, tokens=%s, cost_usd=%s",
         provider,
         model,
+        use_examples,
         tokens,
         cost,
     )
-    result = EstimationResult(
-        estimation=estimation, model=model, provider=provider, estimated_cost_usd=cost, **tokens
+    evaluation = evaluate_estimation(estimation) if evaluate else None
+    if evaluation is not None:
+        logger.info(
+            "Estimation evaluation: is_estimation=%s, score=%s, failed=%s",
+            evaluation.is_estimation,
+            evaluation.score,
+            evaluation.failed,
+        )
+    return EstimationResult(
+        estimation=estimation,
+        model=model,
+        provider=provider,
+        estimated_cost_usd=cost,
+        use_examples=use_examples,
+        evaluation=evaluation,
+        **tokens,
     )
-    evaluation = result.evaluation
-    logger.info(
-        "Estimation evaluation: is_estimation=%s, score=%s, failed=%s",
-        evaluation.is_estimation,
-        evaluation.score,
-        evaluation.failed,
-    )
-    return result
 
 
 # --------------------------------------------------------------------------- prompt
 
 
 @lru_cache
-def build_system_prompt() -> str:
+def build_system_prompt(use_examples: bool = True) -> str:
     """Build the system prompt: instructions followed by every example, XML-tagged.
 
-    Deterministic by design (no timestamps or per-request data) so it can be cached.
+    With `use_examples=False`, the examples and every reference to them are left out (the
+    rules and output format stay). Each variant is deterministic (no timestamps or
+    per-request data) so it can be cached.
     """
+    if not use_examples:
+        instructions = INSTRUCTIONS.replace(EXAMPLES_LANGUAGE_MARKER, "")
+        return f"{INTRO_WITHOUT_EXAMPLES}\n\n{instructions}"
+    instructions = INSTRUCTIONS.replace(EXAMPLES_LANGUAGE_MARKER, EXAMPLES_LANGUAGE_NOTE)
     examples = "\n\n".join(
         f'<example index="{i}">\n'
         f"<meeting_summary>\n{example['meeting_summary']}\n</meeting_summary>\n"
@@ -218,7 +249,7 @@ def build_system_prompt() -> str:
         f"</example>"
         for i, example in enumerate(ESTIMATION_EXAMPLES, start=1)
     )
-    return f"{INSTRUCTIONS}\n\n<examples>\n{examples}\n</examples>"
+    return f"{INTRO_WITH_EXAMPLES}\n\n{instructions}\n\n<examples>\n{examples}\n</examples>"
 
 
 def build_user_message(transcription: str) -> str:
@@ -302,7 +333,9 @@ def _upstream_error(e: Exception, sdk: ModuleType) -> LLMUpstreamError:
     return LLMUpstreamError("Unexpected LLM API error.", retryable=False)
 
 
-def _generate_with_anthropic(transcription: str, settings: Settings) -> EstimationResult:
+def _generate_with_anthropic(
+    transcription: str, settings: Settings, *, use_examples: bool = True, evaluate: bool = True
+) -> EstimationResult:
     """Call Anthropic with the cached system prompt and return the estimation."""
     model = settings.llm_model
     api_key = settings.anthropic_api_key.get_secret_value()  # validated by Settings
@@ -318,7 +351,7 @@ def _generate_with_anthropic(transcription: str, settings: Settings) -> Estimati
             system=[
                 {
                     "type": "text",
-                    "text": build_system_prompt(),
+                    "text": build_system_prompt(use_examples),
                     "cache_control": {"type": "ephemeral"},
                 }
             ],
@@ -354,6 +387,8 @@ def _generate_with_anthropic(transcription: str, settings: Settings) -> Estimati
         output_tokens=usage.output_tokens,
         cache_read_input_tokens=usage.cache_read_input_tokens or 0,
         cache_creation_input_tokens=usage.cache_creation_input_tokens or 0,
+        use_examples=use_examples,
+        evaluate=evaluate,
     )
 
 
@@ -366,7 +401,9 @@ def _openai_client(api_key: str) -> openai.OpenAI:
     return openai.OpenAI(api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS)
 
 
-def _generate_with_openai(transcription: str, settings: Settings) -> EstimationResult:
+def _generate_with_openai(
+    transcription: str, settings: Settings, *, use_examples: bool = True, evaluate: bool = True
+) -> EstimationResult:
     """Call OpenAI Chat Completions with the same prompt and return the estimation.
 
     OpenAI caches prompts of 1,024+ tokens automatically; no cache markup is needed.
@@ -382,9 +419,11 @@ def _generate_with_openai(transcription: str, settings: Settings) -> EstimationR
         response = _openai_client(api_key).chat.completions.create(
             model=model,
             max_completion_tokens=MAX_TOKENS,
-            prompt_cache_key=OPENAI_PROMPT_CACHE_KEY,
+            prompt_cache_key=(
+                OPENAI_PROMPT_CACHE_KEY if use_examples else OPENAI_PROMPT_CACHE_KEY_NO_EXAMPLES
+            ),
             messages=[
-                {"role": "system", "content": build_system_prompt()},
+                {"role": "system", "content": build_system_prompt(use_examples)},
                 {"role": "user", "content": user_message},
             ],
             **model_catalog.request_options(model),
@@ -419,23 +458,58 @@ def _generate_with_openai(transcription: str, settings: Settings) -> EstimationR
         output_tokens=usage.completion_tokens,
         cache_read_input_tokens=cached,
         cache_creation_input_tokens=cache_write,
+        use_examples=use_examples,
+        evaluate=evaluate,
     )
 
 
 # --------------------------------------------------------------------------- entry point
 
 # Provider name (LLM_PROVIDER) -> function that generates the estimation.
-PROVIDERS: dict[str, Callable[[str, Settings], EstimationResult]] = {
+PROVIDERS: dict[str, Callable[..., EstimationResult]] = {
     "anthropic": _generate_with_anthropic,
     "openai": _generate_with_openai,
 }
 
 
-def generate_estimation(transcription: str, settings: Settings | None = None) -> EstimationResult:
+def _resolve_settings(settings: Settings, model: str | None) -> Settings:
+    """Apply a per-request model override: catalog model of the configured provider only."""
+    if not model:
+        return settings
+    info = model_catalog.MODELS.get(model)
+    if info is None or info.provider != settings.llm_provider:
+        allowed = sorted(
+            m for m, i in model_catalog.MODELS.items() if i.provider == settings.llm_provider
+        )
+        reason = (
+            "is not in the model catalog"
+            if info is None
+            else f"belongs to the {info.provider} provider"
+        )
+        raise UnsupportedModelError(
+            f"Model '{model}' {reason}; with LLM_PROVIDER={settings.llm_provider} the allowed "
+            f"models are: {', '.join(allowed)}."
+        )
+    return settings.model_copy(update={"llm_model": model})
+
+
+def generate_estimation(
+    transcription: str,
+    settings: Settings | None = None,
+    *,
+    use_examples: bool = True,
+    evaluate: bool = True,
+    model: str | None = None,
+) -> EstimationResult:
     """Generate a software estimation for a meeting transcription.
+
+    Request options: `use_examples=False` sends the system prompt without the CAG examples,
+    `evaluate=False` skips the automatic evaluation, and `model` overrides `LLM_MODEL` with
+    a catalog model of the configured provider.
 
     Raises:
         ValueError: the transcription is empty.
+        UnsupportedModelError: `model` is not a catalog model of the configured provider.
         UnsupportedProviderError: the configured provider is not implemented yet.
         LLMUpstreamError: the LLM API failed (see `retryable`).
         IncompleteEstimationError: the model returned no usable estimation.
@@ -447,4 +521,5 @@ def generate_estimation(transcription: str, settings: Settings | None = None) ->
         raise UnsupportedProviderError(
             f"LLM provider '{settings.llm_provider}' is not implemented; available: {', '.join(PROVIDERS)}."
         )
-    return generate(transcription, settings)
+    settings = _resolve_settings(settings, model)  # before any client is created
+    return generate(transcription, settings, use_examples=use_examples, evaluate=evaluate)

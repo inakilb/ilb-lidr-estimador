@@ -43,6 +43,7 @@
   - `build_system_prompt(use_examples: bool = True)`. It is still cached per argument (`lru_cache`), so both variants are built once and stay deterministic.
   - `INSTRUCTIONS` is split into an opening line (with or without "following the example estimations below …") and the shared rules, format and handling blocks. The no-examples variant has the same rules and output format, and no `<examples>` block.
   - Alternative: send the full instructions with an empty examples block. Rejected, because the model would be told to follow examples that aren't there.
+  - Found during implementation: the shared output-format block also said "Write the whole estimation in Spanish, even though the examples are in English". That clause becomes a marker in `INSTRUCTIONS`, filled with the original words only when examples are included. The prompt without examples then contains no reference to examples, and the default prompt stays byte-for-byte identical to before (the provider requests were hashed before and after the change).
 - **OpenAI cache key per variant:** `estimador-cag-system` with examples and `estimador-cag-system-no-examples` without. Requests with different prompts then don't share a routing key. On Anthropic, `cache_control` stays on the block either way; below the minimum it is simply ignored, with no error.
 - **`evaluate`:**
   - `_build_result(..., evaluate)` passes `evaluation=evaluate_estimation(text) if evaluate else None` to `EstimationResult`.

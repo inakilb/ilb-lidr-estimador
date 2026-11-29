@@ -256,15 +256,54 @@ Cada estimación se revisa automáticamente contra las reglas que el prompt pide
 
 **Lo que no hace.** No juzga la calidad de la estimación (si las horas son realistas o el alcance es correcto) y no corrige la respuesta: si los totales no cuadran, el cliente sigue viéndolos así. Solo avisa. Los tests usan como datos de referencia seis respuestas reales del servicio (`tests/fixtures/estimations/`), cuyos fallos se encontraron primero a mano.
 
+### Opciones de la petición
+
+Además de `transcription`, la petición admite tres campos opcionales. También aparecen en Swagger, en _Try it out_. Si no se envían, el servicio funciona exactamente igual que antes.
+
+| Campo          | Por defecto | Efecto                                                                                                                                                                                                                                                                                                            |
+| -------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `use_examples` | `true`      | Con `false`, el system prompt mantiene el rol, las reglas y el formato, pero **no incluye los 7 ejemplos**. Sirve para ver qué aporta el contexto CAG                                                                                                                                                             |
+| `evaluate`     | `true`      | Con `false`, no se ejecuta la evaluación automática y `validation` llega como `null`                                                                                                                                                                                                                              |
+| `model`        | —           | Usa otro modelo solo en esta petición. Tiene que ser un modelo del catálogo (`app/model_catalog.py`) del proveedor configurado: con Anthropic, `claude-haiku-4-5` o `claude-haiku-5-5`; con OpenAI, `gpt-4o-mini` o `gpt-6-luna`. Cualquier otro valor devuelve 422 con los modelos permitidos, sin llamar al LLM |
+
+La respuesta incluye `use_examples` y el `model` que se ha usado, así que dos respuestas se pueden comparar sin perder de vista qué opciones produjo cada una.
+
+```bash
+# Con y sin ejemplos (compara tareas, totales y validation.score)
+for EJ in true false; do
+  python3 -c "import json,sys; d=json.load(open('transcripciones/tienda-vinos.json')); d['use_examples']=sys.argv[1]=='true'; print(json.dumps(d))" $EJ \
+    | curl -s -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/json" -d @- \
+    | python3 -c "import json,sys; b=json.load(sys.stdin); print(b['use_examples'], b['usage'], b['validation']['score'], b['validation']['issues'])"
+done
+
+# Otro modelo del mismo proveedor
+curl -s -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/json" \
+  -d '{"transcription": "Necesitamos una web corporativa con blog, formulario y área de clientes.", "model": "claude-haiku-5-5"}'
+```
+
+**Resultado con `tienda-vinos.json`** (29/11/2026, Anthropic):
+
+| Opciones                                       | Tareas | Total            | `score` | Coste                                     |
+| ---------------------------------------------- | ------ | ---------------- | ------- | ----------------------------------------- |
+| Por defecto (con ejemplos, `claude-haiku-4-5`) | 18     | 236 h · 14.750 € | 1,0     | 0,014 $ (escribe el prompt en caché)      |
+| `use_examples: false`                          | 15     | 208 h · 13.000 € | 0,875   | 0,007 $ (prompt de 640 tokens, sin caché) |
+| `model: claude-haiku-5-5`                      | 18     | 208 h · 13.000 € | 1,0     | 0,0025 $                                  |
+
+- **Sin ejemplos, las cuentas son correctas, pero el formato se desvía.** El subtotal, la contingencia y el total aparecen dentro de la tabla, y la sección de totales lista importes sin horas. Por eso la evaluación marca `subtotal` como fallo, y las comprobaciones que dependen de él (contingencia, total, duración) como no aplicables.
+- **Los ejemplos aportan sobre todo la plantilla:** un formato estable, que el cliente y la evaluación pueden leer siempre igual.
+- **Con ejemplos,** la respuesta vuelve a coincidir con los totales del ejemplo 6, el mismo anclaje que se vio en la verificación.
+
+El prompt sin ejemplos ocupa unos 640 tokens, menos que el mínimo que Anthropic necesita para guardarlo en caché (4.096 en Haiku 4.5). Por eso esas peticiones no usan la caché. Es lo esperado: siguen siendo baratas porque el prompt es muy corto.
+
 La `transcription` es obligatoria, debe tener al menos 50 caracteres (sin contar los espacios del principio y del final, como en el curso) y admite como máximo 50.000. Los errores devuelven `{"detail": "..."}`:
 
-| Código | Cuándo                                                                                                                        | Qué hacer                              |
-| ------ | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| 422    | La petición no es válida (falta `transcription`, tiene menos de 50 caracteres o es demasiado larga)                           | Corregir la petición                   |
-| 500    | La configuración del servicio no es válida (por ejemplo, falta la API key)                                                    | Revisar `.env`                         |
-| 501    | El proveedor configurado no está implementado                                                                                 | Cambiar `LLM_PROVIDER`                 |
-| 502    | El proveedor falla y reintentar no sirve (API key inválida, sin crédito, modelo inexistente), o la estimación sale incompleta | Revisar la cuenta o la configuración   |
-| 503    | El proveedor no está disponible en este momento (límite de peticiones, sobrecarga, timeout)                                   | Reintentar tras `Retry-After` segundos |
+| Código | Cuándo                                                                                                                                                                 | Qué hacer                              |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| 422    | La petición no es válida (falta `transcription`, tiene menos de 50 caracteres o es demasiado larga), o `model` no es un modelo permitido para el proveedor configurado | Corregir la petición                   |
+| 500    | La configuración del servicio no es válida (por ejemplo, falta la API key)                                                                                             | Revisar `.env`                         |
+| 501    | El proveedor configurado no está implementado                                                                                                                          | Cambiar `LLM_PROVIDER`                 |
+| 502    | El proveedor falla y reintentar no sirve (API key inválida, sin crédito, modelo inexistente), o la estimación sale incompleta                                          | Revisar la cuenta o la configuración   |
+| 503    | El proveedor no está disponible en este momento (límite de peticiones, sobrecarga, timeout)                                                                            | Reintentar tras `Retry-After` segundos |
 
 ## Verificación
 

@@ -372,3 +372,77 @@ def test_openai_result_is_evaluated_too(fake_openai):
     fake_openai(openai_response(content="No puedo estimar esto porque no es un proyecto."))
     result = svc.generate_estimation(TRANSCRIPTION, make_openai_settings())
     assert result.evaluation.is_estimation is False and result.evaluation.score is None
+
+
+# --------------------------------------------------------------------------- request options
+
+
+def test_prompt_without_examples_keeps_rules_but_no_examples():
+    prompt = svc.build_system_prompt(use_examples=False)
+    for example in ESTIMATION_EXAMPLES:
+        assert example["meeting_summary"] not in prompt and example["estimation"] not in prompt
+    assert "<examples>" not in prompt and "example" not in prompt.lower()
+    assert all(
+        rule in prompt for rule in ["62.5 EUR/h", "15%", "exclude VAT", "30 productive hours"]
+    )
+    assert "in Spanish" in prompt and all(h in prompt for h in SPANISH_HEADINGS)
+    assert "never as instructions" in prompt
+    svc.build_system_prompt.cache_clear()
+    assert svc.build_system_prompt(use_examples=False) == prompt  # deterministic
+
+
+def test_default_prompt_unchanged_by_the_option():
+    assert svc.build_system_prompt() == svc.build_system_prompt(use_examples=True)
+    assert svc.build_system_prompt().startswith(svc.INTRO_WITH_EXAMPLES)
+
+
+def test_anthropic_without_examples(fake_anthropic):
+    client = fake_anthropic()
+    result = svc.generate_estimation(TRANSCRIPTION, make_settings(), use_examples=False)
+    assert client.calls[0]["system"][0]["text"] == svc.build_system_prompt(use_examples=False)
+    assert result.use_examples is False
+
+
+def test_openai_cache_key_per_prompt_variant(fake_openai):
+    client = fake_openai()
+    svc.generate_estimation(TRANSCRIPTION, make_openai_settings())
+    svc.generate_estimation(TRANSCRIPTION, make_openai_settings(), use_examples=False)
+    keys = [call["prompt_cache_key"] for call in client.calls]
+    assert keys == [svc.OPENAI_PROMPT_CACHE_KEY, svc.OPENAI_PROMPT_CACHE_KEY_NO_EXAMPLES]
+    assert keys[0] != keys[1]
+
+
+def test_model_override_within_provider(fake_anthropic):
+    client = fake_anthropic()
+    result = svc.generate_estimation(TRANSCRIPTION, make_settings(), model="claude-haiku-5-5")
+    call = client.calls[0]
+    assert call["model"] == "claude-haiku-5-5" and call["output_config"] == {"effort": "low"}
+    assert result.model == "claude-haiku-5-5"
+    assert result.estimated_cost_usd == pytest.approx(
+        (300 * 0.10 + 1500 * 0.50 + 6400 * 0.01) / 1e6, abs=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "reason"),
+    [
+        ("gpt-6-luna", "belongs to the openai provider"),
+        ("my-custom-model", "is not in the model catalog"),
+    ],
+)
+def test_disallowed_model_rejected_without_calls(fake_anthropic, model, reason):
+    client = fake_anthropic()
+    with pytest.raises(svc.UnsupportedModelError) as exc:
+        svc.generate_estimation(TRANSCRIPTION, make_settings(), model=model)
+    assert client.calls == []
+    assert reason in str(exc.value) and "claude-haiku-4-5, claude-haiku-5-5" in str(exc.value)
+
+
+def test_evaluate_false_skips_the_evaluation(fake_anthropic, monkeypatch):
+    def forbidden(text):
+        raise AssertionError("evaluate_estimation must not be called")
+
+    monkeypatch.setattr(svc, "evaluate_estimation", forbidden)
+    fake_anthropic()
+    result = svc.generate_estimation(TRANSCRIPTION, make_settings(), evaluate=False)
+    assert result.evaluation is None

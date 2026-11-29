@@ -7,6 +7,7 @@ in `app.schemas.estimation`.
 
 Service errors are mapped to HTTP status codes:
 
+- `UnsupportedModelError` -> 422
 - `UnsupportedProviderError` -> 501
 - `LLMUpstreamError` (retryable) -> 503 with `Retry-After`
 - `LLMUpstreamError` (not retryable) -> 502
@@ -24,6 +25,7 @@ from app.schemas.estimation import ErrorResponse, EstimationRequest, EstimationR
 from app.services.llm_service import (
     LLMServiceError,
     LLMUpstreamError,
+    UnsupportedModelError,
     UnsupportedProviderError,
     generate_estimation,
 )
@@ -54,7 +56,9 @@ def settings_dependency() -> Settings:
 def _to_http_exception(error: LLMServiceError) -> HTTPException:
     """Translate a service error into the HTTP error the client receives."""
     headers = None
-    if isinstance(error, UnsupportedProviderError):
+    if isinstance(error, UnsupportedModelError):
+        status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
+    elif isinstance(error, UnsupportedProviderError):
         status_code = status.HTTP_501_NOT_IMPLEMENTED
     elif isinstance(error, LLMUpstreamError) and error.retryable:
         status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -102,7 +106,13 @@ def estimate(
 ) -> EstimationResponse:
     """Generate the estimation for the request's transcription."""
     try:
-        result = generate_estimation(request.transcription, settings)
+        result = generate_estimation(
+            request.transcription,
+            settings,
+            use_examples=request.use_examples,
+            evaluate=request.evaluate,
+            model=request.model,
+        )
     except LLMServiceError as e:
         raise _to_http_exception(e) from e
     return EstimationResponse.from_result(result)

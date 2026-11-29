@@ -1,5 +1,6 @@
 """POST /api/v1/estimate: validation, response, error mapping, settings (spec: estimate-endpoint)."""
 
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
@@ -9,10 +10,12 @@ from pydantic import SecretStr
 import app.routers.estimations as est
 from app.config import Settings
 from app.main import app
+from app.services.evaluation import evaluate_estimation
 from app.services.llm_service import (
     EstimationResult,
     IncompleteEstimationError,
     LLMUpstreamError,
+    UnsupportedModelError,
     UnsupportedProviderError,
 )
 from helpers import FAKE_ANTHROPIC_KEY
@@ -37,11 +40,17 @@ def service(monkeypatch):
     calls = []
 
     def install(behavior=RESULT):
-        def fake(transcription, settings):
-            calls.append((transcription, settings))
+        def fake(transcription, settings, **options):
+            calls.append((transcription, settings, options))
             if isinstance(behavior, BaseException):
                 raise behavior
-            return behavior
+            # Like the real service: evaluate unless the request skipped it.
+            evaluation = (
+                evaluate_estimation(behavior.estimation) if options.get("evaluate", True) else None
+            )
+            return replace(
+                behavior, use_examples=options.get("use_examples", True), evaluation=evaluation
+            )
 
         monkeypatch.setattr(est, "generate_estimation", fake)
         return calls
@@ -63,6 +72,7 @@ def test_success_returns_course_fields_and_extras(api_client, service):
         "usage",
         "estimated_cost_usd",
         "generated_at",
+        "use_examples",
         "validation",
     }
     assert (body["estimation"], body["model"], body["provider"]) == (
@@ -237,3 +247,51 @@ def test_validation_of_a_non_estimation_answer(api_client, service):
         "checks": {},
         "issues": [],
     }
+
+
+# --------------------------------------------------------------------------- request options
+
+
+def test_options_default_to_current_behavior(api_client, service):
+    calls = service()
+    body = api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION}).json()
+    assert calls[0][2] == {"use_examples": True, "evaluate": True, "model": None}
+    assert body["use_examples"] is True and body["validation"] is not None
+
+
+def test_options_are_passed_and_echoed(api_client, service):
+    calls = service()
+    body = api_client.post(
+        URL,
+        json={
+            "transcription": VALID_TRANSCRIPTION,
+            "use_examples": False,
+            "evaluate": False,
+            "model": " claude-haiku-5-5 ",
+        },
+    ).json()
+    assert calls[0][2] == {"use_examples": False, "evaluate": False, "model": "claude-haiku-5-5"}
+    assert body["use_examples"] is False and body["validation"] is None
+
+
+def test_blank_model_means_not_set(api_client, service):
+    calls = service()
+    api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION, "model": "   "})
+    assert calls[0][2]["model"] is None
+
+
+def test_disallowed_model_is_422(api_client, service):
+    error = UnsupportedModelError("Model 'gpt-6-luna' belongs to the openai provider; ...")
+    service(error)
+    response = api_client.post(
+        URL, json={"transcription": VALID_TRANSCRIPTION, "model": "gpt-6-luna"}
+    )
+    assert response.status_code == 422 and response.json()["detail"] == str(error)
+
+
+def test_openapi_documents_the_options(api_client):
+    props = api_client.get("/openapi.json").json()["components"]["schemas"]["EstimationRequest"][
+        "properties"
+    ]
+    assert props["use_examples"]["default"] is True and props["evaluate"]["default"] is True
+    assert "model" in props and props["model"].get("default") is None

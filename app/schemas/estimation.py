@@ -41,6 +41,33 @@ class EstimationRequest(BaseModel):
         json_schema_extra={"minLength": MIN_TRANSCRIPTION_CHARS},
     )
 
+    use_examples: bool = Field(
+        default=True,
+        description=(
+            "Include the 7 example estimations (CAG context) in the system prompt. With false, "
+            "the prompt keeps the rules and format but no examples (not cached)."
+        ),
+    )
+    evaluate: bool = Field(
+        default=True,
+        description="Run the automatic evaluation; with false, `validation` is null.",
+    )
+    model: str | None = Field(
+        default=None,
+        max_length=100,
+        description=(
+            "Override LLM_MODEL for this request: a catalog model of the configured provider "
+            "(anthropic: claude-haiku-4-5, claude-haiku-5-5; openai: gpt-4o-mini, gpt-6-luna)."
+        ),
+        examples=["claude-haiku-5-5"],
+    )
+
+    @field_validator("model")
+    @classmethod
+    def _blank_model_is_none(cls, value: str | None) -> str | None:
+        value = value.strip() if value else value
+        return value or None
+
     @field_validator("transcription")
     @classmethod
     def _strip_and_require_text(cls, value: str) -> str:
@@ -108,8 +135,12 @@ class EstimationResponse(BaseModel):
         description="Estimated cost of the call at list prices; null if the model's price is unknown."
     )
     generated_at: datetime = Field(description="When the estimation was generated (UTC).")
-    validation: EstimationValidation = Field(
-        description="Automatic structural and arithmetic evaluation of the estimation."
+    use_examples: bool = Field(description="Whether the system prompt included the examples.")
+    validation: EstimationValidation | None = Field(
+        description=(
+            "Automatic structural and arithmetic evaluation of the estimation; null when the "
+            "request set evaluate=false."
+        )
     )
 
     @classmethod
@@ -127,7 +158,12 @@ class EstimationResponse(BaseModel):
             ),
             estimated_cost_usd=result.estimated_cost_usd,
             generated_at=datetime.now(UTC),
-            validation=EstimationValidation.from_evaluation(result.evaluation),
+            use_examples=result.use_examples,
+            validation=(
+                EstimationValidation.from_evaluation(result.evaluation)
+                if result.evaluation is not None
+                else None
+            ),
         )
 
 
