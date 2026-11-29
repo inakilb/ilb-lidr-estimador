@@ -207,11 +207,54 @@ Respuesta (200):
     "cache_creation_input_tokens": 6736
   },
   "estimated_cost_usd": 0.012921,
-  "generated_at": "2026-11-22T21:26:50.505759Z"
+  "generated_at": "2026-11-22T21:26:50.505759Z",
+  "validation": {
+    "is_estimation": true,
+    "score": 1.0,
+    "checks": {
+      "title": true,
+      "sections": true,
+      "task_table": true,
+      "row_costs": true,
+      "even_hours": true,
+      "subtotal": true,
+      "contingency": true,
+      "total": true,
+      "vat_note": true,
+      "duration": true,
+      "number_format": true
+    },
+    "issues": []
+  }
 }
 ```
 
-`estimation`, `model` y `provider` son los campos que pide el curso. `usage`, `estimated_cost_usd` y `generated_at` son extras: los tokens consumidos (incluidos los leídos o escritos en la caché), el coste estimado en dólares y la fecha de generación (UTC).
+`estimation`, `model` y `provider` son los campos que pide el curso. `usage`, `estimated_cost_usd`, `generated_at` y `validation` son extras: los tokens consumidos (incluidos los leídos o escritos en la caché), el coste estimado en dólares, la fecha de generación (UTC) y la evaluación automática de la estimación.
+
+### Evaluación automática (`validation`)
+
+Cada estimación se revisa automáticamente contra las reglas que el prompt pide al modelo. La revisión se hace analizando el texto, sin otra llamada al LLM, así que no cuesta nada. Está adaptada de `evaluation.py` de la rama `session_2_live` del curso a nuestra salida en español y a nuestras reglas.
+
+| Comprobación    | Qué verifica                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `title`         | Hay un título de nivel 2 (`## Estimación: …`)                                                                                                 |
+| `sections`      | Están las siete secciones en orden: Desglose de tareas, Totales, Supuestos, Fuera de alcance, Riesgos, Equipo recomendado y Duración estimada |
+| `task_table`    | Hay una tabla `Tarea \| Horas \| Coste (EUR)` con al menos una fila                                                                           |
+| `row_costs`     | El coste de cada fila es horas × 62,5 €                                                                                                       |
+| `even_hours`    | Todas las horas son pares                                                                                                                     |
+| `subtotal`      | El subtotal (horas y coste) es la suma de las filas                                                                                           |
+| `contingency`   | La contingencia es el 15 % del subtotal, redondeado al número par más cercano                                                                 |
+| `total`         | El total es subtotal + contingencia                                                                                                           |
+| `vat_note`      | Los totales indican que los precios no incluyen IVA                                                                                           |
+| `duration`      | Semanas = horas totales / (FTE × 30), redondeado hacia arriba, y el FTE coincide con el del equipo                                            |
+| `number_format` | Los importes usan el formato español (14.375, nunca 14,375)                                                                                   |
+
+- **`score`** es la proporción de comprobaciones superadas, de 0 a 1.
+- **`issues`** explica cada fallo con las cifras, por ejemplo "subtotal states 464 h, 29000 EUR but the rows add up to 444 h, 27750 EUR".
+- Una comprobación vale `null` cuando falta la parte que necesita. Por ejemplo, sin la sección de totales no se puede comprobar la contingencia. Esa ausencia se cuenta una sola vez.
+- Si el modelo responde que no se puede estimar (por ejemplo, con `no-es-proyecto.json`), `is_estimation` es `false` y no hay puntuación: es el comportamiento correcto.
+
+**Lo que no hace.** No juzga la calidad de la estimación (si las horas son realistas o el alcance es correcto) y no corrige la respuesta: si los totales no cuadran, el cliente sigue viéndolos así. Solo avisa. Los tests usan como datos de referencia seis respuestas reales del servicio (`tests/fixtures/estimations/`), cuyos fallos se encontraron primero a mano.
 
 La `transcription` es obligatoria, debe tener al menos 50 caracteres (sin contar los espacios del principio y del final, como en el curso) y admite como máximo 50.000. Los errores devuelven `{"detail": "..."}`:
 
@@ -276,7 +319,7 @@ En Swagger (<http://localhost:8000/docs>), abre `POST /api/v1/estimate`, pulsa _
 - **Presupuesto.** El total, 33.375 € (29.000 € sin contingencia), cae dentro del rango de 30.000-35.000 €, pero la estimación no menciona el presupuesto en ningún momento.
 - **Errores.** Las filas suman 444 h, pero el subtotal dice 464 h. La duración (9 semanas) no sigue la fórmula, que da 6. Incluye el francés, que el cliente pidió solo "más adelante". Quedan términos en inglés ("phase 1", "systems", "early September").
 
-Son el tipo de errores que conviene detectar automáticamente.
+La evaluación automática detecta precisamente estos errores: esta respuesta obtiene un `score` de 0,818, con `subtotal` y `duration` fallidos.
 
 ### Influencia de los ejemplos
 

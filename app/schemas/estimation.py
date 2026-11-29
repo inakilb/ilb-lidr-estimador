@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.services.evaluation import EstimationEvaluation
 from app.services.llm_service import EstimationResult
 
 # Same minimum as the course (session_2), counted after trimming surrounding whitespace.
@@ -65,6 +66,35 @@ class TokenUsage(BaseModel):
     )
 
 
+class EstimationValidation(BaseModel):
+    """Automatic evaluation of the estimation against the prompt's rules (no LLM call)."""
+
+    is_estimation: bool = Field(
+        description="False when the answer is not an estimation (e.g. the text could not be estimated)."
+    )
+    score: float | None = Field(
+        description="Passed checks / applicable checks, from 0 to 1; null when not an estimation.",
+        examples=[1.0],
+    )
+    checks: dict[str, bool | None] = Field(
+        description=(
+            "Result per check: title, sections, task_table, row_costs, even_hours, subtotal, "
+            "contingency, total, vat_note, duration, number_format. True passed, false failed, "
+            "null not applicable."
+        )
+    )
+    issues: list[str] = Field(description="One line per failed check, with the figures involved.")
+
+    @classmethod
+    def from_evaluation(cls, evaluation: EstimationEvaluation) -> "EstimationValidation":
+        return cls(
+            is_estimation=evaluation.is_estimation,
+            score=evaluation.score,
+            checks=dict(evaluation.checks),
+            issues=list(evaluation.issues),
+        )
+
+
 class EstimationResponse(BaseModel):
     """Generated estimation plus metadata of the LLM call."""
 
@@ -78,6 +108,9 @@ class EstimationResponse(BaseModel):
         description="Estimated cost of the call at list prices; null if the model's price is unknown."
     )
     generated_at: datetime = Field(description="When the estimation was generated (UTC).")
+    validation: EstimationValidation = Field(
+        description="Automatic structural and arithmetic evaluation of the estimation."
+    )
 
     @classmethod
     def from_result(cls, result: EstimationResult) -> "EstimationResponse":
@@ -94,6 +127,7 @@ class EstimationResponse(BaseModel):
             ),
             estimated_cost_usd=result.estimated_cost_usd,
             generated_at=datetime.now(UTC),
+            validation=EstimationValidation.from_evaluation(result.evaluation),
         )
 
 

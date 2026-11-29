@@ -52,7 +52,8 @@ app/
   schemas/__init__.py
   schemas/estimation.py   Pydantic request {transcription, >= 50 chars after trimming} / response {estimation, model, provider, ...} (extra, as in session_2)
   services/__init__.py
-  services/llm_service.py builds messages, calls the LLM, returns the estimation
+  services/llm_service.py builds messages, calls the LLM, returns the estimation (with its evaluation)
+  services/evaluation.py  evaluate_estimation(): rule checks on the Spanish output (sections, table, row costs, even hours, subtotal, contingency, total, VAT, duration, number format), score + issues, no LLM call (extra, adapted from session_2_live)
   context/__init__.py
   context/examples.py     ESTIMATION_EXAMPLES: list of {meeting_summary, estimation} (>= 2, fictitious)
 transcripciones/          sample request bodies {"transcription": ...} for curl -d @file (extra, not in the course layout)
@@ -69,7 +70,7 @@ pyproject.toml
 README.md
 ```
 
-Request flow: router → `llm_service` → messages `[system]` (expert software estimator role + every `ESTIMATION_EXAMPLES` entry) and `[user]` (the transcription) → LLM → `[assistant]` estimation → JSON response.
+Request flow: router → `llm_service` → messages `[system]` (expert software estimator role + every `ESTIMATION_EXAMPLES` entry) and `[user]` (the transcription) → LLM → `[assistant]` estimation → JSON response; the service attaches `evaluate_estimation(estimation)` to every result, returned as `validation` in the response.
 
 - Providers: **Anthropic (`claude-haiku-4-5`) is the default and the first one implemented**, because the user only has an Anthropic API key for now. `claude-haiku-5-5` is supported as an opt-in alternative (`LLM_MODEL=claude-haiku-5-5`): it is cheaper, has thinking on by default, and the service sends it `effort: low`. OpenAI (`gpt-4o-mini`, `LLM_PROVIDER=openai`) is implemented and verified live. `gpt-4o-mini` is deprecated by OpenAI but stays the default as the course model; `gpt-6-luna` is supported as an opt-in alternative (`LLM_MODEL=gpt-6-luna`, sent with `reasoning_effort: low`). Every model (provider, prices, request options) and each provider's default model and name pattern live in `app/model_catalog.py`: adding a model means adding one entry there. An `LLM_MODEL` from the other provider is rejected at startup. Providers are registered in `PROVIDERS` in `app/services/llm_service.py`; Gemini may be added later the same way.
 - Secrets: API keys only come from `.env` via `config.py`, never in code.

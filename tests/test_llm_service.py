@@ -11,6 +11,7 @@ from app.context.examples import ESTIMATION_EXAMPLES
 from helpers import (
     FAKE_ANTHROPIC_KEY,
     FAKE_OPENAI_KEY,
+    REPO_ROOT,
     anthropic_response,
     connection_error,
     make_openai_settings,
@@ -351,3 +352,23 @@ def test_quota_exhausted_message(fake_anthropic, fake_openai, sdk, make_error):
     with pytest.raises(svc.LLMUpstreamError) as exc:
         svc.generate_estimation(TRANSCRIPTION, settings)
     assert "no credits" in str(exc.value)
+
+
+def test_result_carries_the_evaluation_and_logs_it(fake_anthropic, caplog):
+    from app.services.evaluation import evaluate_estimation
+
+    text = (
+        REPO_ROOT / "tests" / "fixtures" / "estimations" / "reunion-larga-restaurantes.md"
+    ).read_text()
+    fake_anthropic(anthropic_response(text=text))
+    with caplog.at_level("INFO", logger="app.services.llm_service"):
+        result = svc.generate_estimation(TRANSCRIPTION, make_settings())
+    assert result.evaluation == evaluate_estimation(result.estimation)
+    assert result.evaluation.failed == ["subtotal", "duration"]
+    assert any("score=0.818" in r.getMessage() for r in caplog.records)
+
+
+def test_openai_result_is_evaluated_too(fake_openai):
+    fake_openai(openai_response(content="No puedo estimar esto porque no es un proyecto."))
+    result = svc.generate_estimation(TRANSCRIPTION, make_openai_settings())
+    assert result.evaluation.is_estimation is False and result.evaluation.score is None

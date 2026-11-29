@@ -35,6 +35,7 @@ import openai
 from app import model_catalog
 from app.config import Settings, get_settings
 from app.context.examples import ESTIMATION_EXAMPLES
+from app.services.evaluation import EstimationEvaluation, evaluate_estimation
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,13 @@ class EstimationResult:
     cache_read_input_tokens: int
     cache_creation_input_tokens: int
     estimated_cost_usd: float | None
+    # Automatic evaluation of the estimation text (app.services.evaluation); computed here
+    # when not given, so every result carries it.
+    evaluation: EstimationEvaluation | None = None
+
+    def __post_init__(self) -> None:
+        if self.evaluation is None:
+            object.__setattr__(self, "evaluation", evaluate_estimation(self.estimation))
 
 
 def estimate_cost_usd(
@@ -181,9 +189,17 @@ def _build_result(
         tokens,
         cost,
     )
-    return EstimationResult(
+    result = EstimationResult(
         estimation=estimation, model=model, provider=provider, estimated_cost_usd=cost, **tokens
     )
+    evaluation = result.evaluation
+    logger.info(
+        "Estimation evaluation: is_estimation=%s, score=%s, failed=%s",
+        evaluation.is_estimation,
+        evaluation.score,
+        evaluation.failed,
+    )
+    return result
 
 
 # --------------------------------------------------------------------------- prompt

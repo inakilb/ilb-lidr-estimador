@@ -63,6 +63,7 @@ def test_success_returns_course_fields_and_extras(api_client, service):
         "usage",
         "estimated_cost_usd",
         "generated_at",
+        "validation",
     }
     assert (body["estimation"], body["model"], body["provider"]) == (
         "## Estimación: X",
@@ -192,3 +193,47 @@ def test_invalid_configuration_is_500_without_secrets(monkeypatch, service, brok
     assert response.status_code == 500
     assert response.json()["detail"].startswith("Service misconfigured:")
     assert "SECRET-VALUE" not in response.text and FAKE_ANTHROPIC_KEY not in response.text
+
+
+def test_validation_reflects_the_evaluation(api_client, service):
+    calls = service()  # RESULT.estimation is a bare title: an estimation missing most parts
+    body = api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION}).json()
+    validation = body["validation"]
+    assert validation["is_estimation"] is True
+    assert 0 <= validation["score"] < 1 and validation["issues"]
+    assert set(validation["checks"]) == {
+        "title",
+        "sections",
+        "task_table",
+        "row_costs",
+        "even_hours",
+        "subtotal",
+        "contingency",
+        "total",
+        "vat_note",
+        "duration",
+        "number_format",
+    }
+    assert calls
+
+
+def test_validation_of_a_non_estimation_answer(api_client, service):
+    refusal = EstimationResult(
+        estimation="No puedo estimar esto porque no es una solicitud de proyecto de software o web.",
+        model="claude-haiku-4-5",
+        provider="anthropic",
+        input_tokens=62,
+        output_tokens=22,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
+        estimated_cost_usd=0.0008,
+    )
+    service(refusal)
+    response = api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION})
+    assert response.status_code == 200
+    assert response.json()["validation"] == {
+        "is_estimation": False,
+        "score": None,
+        "checks": {},
+        "issues": [],
+    }
