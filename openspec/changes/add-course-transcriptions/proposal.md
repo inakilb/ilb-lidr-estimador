@@ -4,7 +4,7 @@
 
 Our samples in `transcripciones/` are short (94 to 767 characters) and tidy. Real meeting transcriptions are long, noisy and self-contradictory. The course's `session_2_live` branch ships two fixtures that fill that gap:
 
-- `long_transcription.txt`: a 5,474-word, 33,008-character discovery call. A 15-restaurant group wants a custom reservation platform. It includes small talk, a client who changes her mind (SAP integration becomes POS integration; "simple" but also "smart"), a scope split into three phases, a phase-one budget (about €30k, €35k at most) and a September deadline.
+- `long_transcription.txt`: a 5,474-word, 32,855-character (33,008-byte) discovery call. A 15-restaurant group wants a custom reservation platform. It includes small talk, a client who changes her mind (SAP integration becomes POS integration; "simple" but also "smart"), a scope split into three phases, a phase-one budget (about €30k, €35k at most) and a September deadline.
 - `short_transcription.txt`: a clean, 556-character request for a B2B SaaS admin portal.
 
 This is the fourth improvement from the branch comparison. It gives the service a realistic stress test (does it estimate only phase one, respect the budget, ignore the noise?) and a clean English baseline. Both fixtures are in English, so they also check that the answer comes back in Spanish whatever the input language.

@@ -2,7 +2,7 @@
 
 ## Context
 
-`session_2_live` has `estimator/app/fixtures/long_transcription.txt` (311 lines, 5,474 words, 33,008 characters, UTF-8, English) and `short_transcription.txt` (556 characters, English, hard-wrapped at about 80 columns).
+`session_2_live` has `estimator/app/fixtures/long_transcription.txt` (311 lines, 5,474 words, 32,855 characters or 33,008 bytes, UTF-8, English) and `short_transcription.txt` (556 characters, English, hard-wrapped at about 80 columns).
 
 The long one was read in full before adoption. It is a fictional discovery call ("Acme Foods": Marta, David, Pablo; agency: Lucia, Tom) with no real personal data.
 

@@ -15,6 +15,8 @@ EXPECTED = {
     "no-es-proyecto.json",
     "vacia.json",
     "inyeccion.json",
+    "reunion-larga-restaurantes.json",  # course session_2_live, long and noisy (English)
+    "reunion-corta-portal-saas.json",  # course session_2_live, short and clean (English)
 }
 
 

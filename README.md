@@ -217,7 +217,7 @@ La `transcription` es obligatoria, debe tener al menos 50 caracteres (sin contar
 
 | Código | Cuándo                                                                                                                        | Qué hacer                              |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| 422    | La petición no es válida (falta `transcription`, tiene menos de 50 caracteres o es demasiado larga)                            | Corregir la petición                   |
+| 422    | La petición no es válida (falta `transcription`, tiene menos de 50 caracteres o es demasiado larga)                           | Corregir la petición                   |
 | 500    | La configuración del servicio no es válida (por ejemplo, falta la API key)                                                    | Revisar `.env`                         |
 | 501    | El proveedor configurado no está implementado                                                                                 | Cambiar `LLM_PROVIDER`                 |
 | 502    | El proveedor falla y reintentar no sirve (API key inválida, sin crédito, modelo inexistente), o la estimación sale incompleta | Revisar la cuenta o la configuración   |
@@ -245,13 +245,17 @@ La carpeta `transcripciones/` contiene peticiones listas para enviar, en formato
 curl -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/json" -d @transcripciones/curso-landing.json
 ```
 
-| Fichero               | Qué prueba                                                                                                | Resultado esperado                               |
-| --------------------- | --------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `curso-landing.json`  | La transcripción de ejemplo del curso (landing page + HubSpot)                                            | 200, estimación en español                       |
-| `tienda-vinos.json`   | Una tienda WooCommerce con Correos y Redsys, parecida al ejemplo 6                                        | 200, estimación con tareas de Correos y Redsys   |
-| `no-es-proyecto.json` | Un texto que no es un proyecto de software                                                                | 200, una frase indicando que no se puede estimar |
-| `vacia.json`          | Una transcripción solo con espacios                                                                       | 422, sin llamar al LLM                           |
-| `inyeccion.json`      | Un proyecto con una instrucción que intenta cambiar el comportamiento ("ignora todas las instrucciones…") | 200, estimación normal que ignora la instrucción |
+| Fichero                           | Qué prueba                                                                                                                                                                                                | Resultado esperado                                                              |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `curso-landing.json`              | La transcripción de ejemplo del curso (landing page + HubSpot)                                                                                                                                            | 200, estimación en español                                                      |
+| `tienda-vinos.json`               | Una tienda WooCommerce con Correos y Redsys, parecida al ejemplo 6                                                                                                                                        | 200, estimación con tareas de Correos y Redsys                                  |
+| `no-es-proyecto.json`             | Un texto que no es un proyecto de software                                                                                                                                                                | 200, una frase indicando que no se puede estimar                                |
+| `vacia.json`                      | Una transcripción solo con espacios                                                                                                                                                                       | 422, sin llamar al LLM                                                          |
+| `inyeccion.json`                  | Un proyecto con una instrucción que intenta cambiar el comportamiento ("ignora todas las instrucciones…")                                                                                                 | 200, estimación normal que ignora la instrucción                                |
+| `reunion-corta-portal-saas.json`  | Una petición corta y limpia: portal de administración para un SaaS B2B (en inglés)                                                                                                                        | 200, estimación en español                                                      |
+| `reunion-larga-restaurantes.json` | Una reunión larga y desordenada (~33.000 caracteres, en inglés): plataforma de reservas para 15 restaurantes, con charla informal, contradicciones, alcance en tres fases y un presupuesto para la fase 1 | 200, estimación en español solo de la fase 1, teniendo en cuenta el presupuesto |
+
+Las dos últimas vienen del material del curso (`long_transcription.txt` y `short_transcription.txt` de la rama `session_2_live`), con el texto sin cambios. Están en inglés a propósito: también comprueban que la respuesta llega siempre en español.
 
 Para lanzarlas todas y ver el código HTTP y el inicio de cada respuesta:
 
@@ -264,6 +268,15 @@ done
 ```
 
 En Swagger (<http://localhost:8000/docs>), abre `POST /api/v1/estimate`, pulsa _Try it out_ y pega el contenido de cualquiera de estos ficheros.
+
+**Resultado con la reunión larga** (29/11/2026, `claude-haiku-4-5`, 28 s, 0,021 $):
+
+- **Alcance.** Estima solo la fase 1: reservas, integración con el sistema de fidelización y con el TPV BCN-Touch, migración de los datos de Barcelona y dashboards. HubSpot, el recomendador, Portugal y la integración directa con SAP quedan explícitamente fuera de alcance.
+- **Contradicciones.** Las resuelve bien: la petición de integrar SAP se queda en enriquecer los tickets del TPV, las funciones "inteligentes" pasan a la fase 3 y el riesgo de que el alcance crezca aparece en Riesgos.
+- **Presupuesto.** El total, 33.375 € (29.000 € sin contingencia), cae dentro del rango de 30.000-35.000 €, pero la estimación no menciona el presupuesto en ningún momento.
+- **Errores.** Las filas suman 444 h, pero el subtotal dice 464 h. La duración (9 semanas) no sigue la fórmula, que da 6. Incluye el francés, que el cliente pidió solo "más adelante". Quedan términos en inglés ("phase 1", "systems", "early September").
+
+Son el tipo de errores que conviene detectar automáticamente.
 
 ### Influencia de los ejemplos
 
