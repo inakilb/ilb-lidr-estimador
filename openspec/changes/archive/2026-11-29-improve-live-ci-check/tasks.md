@@ -22,7 +22,7 @@
 ## 4. Verification
 
 - [x] 4.1 Local end-to-end run (live, about $0.01): start the service with `APP_ENV=production`, post `curso-landing.json` with `curl -D`, run the checker on the real files; it passes and prints the summary
-- [ ] 4.2 After the push, you run the live job on GitHub: it passes, the summary table appears on the run page, and the server log step shows JSON events
+- [x] 4.2 After the push, you run the live job on GitHub: it passes, the summary table appears on the run page, and the server log step shows JSON events
 
 ## 5. Documentation
 
