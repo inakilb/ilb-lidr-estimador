@@ -43,6 +43,7 @@ app/
     └── examples.py      # Ejemplos de estimaciones previas (few-shot)
 transcripciones/         # Peticiones de ejemplo ({"transcription": ...}) para probar el endpoint
 tests/                   # Tests automáticos (pytest), sin llamadas al LLM
+scripts/                 # check_live_estimation.py: comprobación de la prueba en vivo de CI
 .github/workflows/ci.yml # Pipeline de CI (GitHub Actions)
 Dockerfile               # Imagen del servicio (build multietapa con uv)
 docker-compose.yml       # Arranque con Docker para desarrollo
@@ -487,6 +488,29 @@ Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: ca
 5. Hace una prueba de humo: arranca el servicio con `uvicorn` y claves ficticias, y comprueba que `/health` responde 200 con `status: ok`, que `/docs` responde 200 y que `vacia.json` devuelve 422. Nada de esto llama al LLM.
 
 **Prueba en vivo (opcional y manual).** En GitHub, ve a _Actions → CI → Run workflow_, marca `live` y ejecútalo. Envía `transcripciones/curso-landing.json` al servicio con una clave real, que el job lee del secret `ANTHROPIC_API_KEY` del repositorio (_Settings → Secrets and variables → Actions_). Cuesta unos 0,01 $ por ejecución y nunca se lanza automáticamente. Conviene usar una clave exclusiva para CI, con un límite de gasto bajo en la consola de Anthropic.
+
+El job arranca el servicio con `APP_ENV=production` (logs en JSON) y `scripts/check_live_estimation.py` revisa el resultado. El job falla, con un mensaje que dice qué ha fallado, si:
+
+- **La respuesta no es válida:** no es un 200, la estimación está vacía o falta la cabecera `X-Request-ID`.
+- **La evaluación no llega al mínimo:** falta `validation`, la respuesta no es una estimación, o `validation.score` queda por debajo de `min_score`. `min_score` es un campo del formulario _Run workflow_, y por defecto vale **0,8**.
+- **Los logs no cuadran:**
+  - alguna línea posterior al arranque no es JSON;
+  - no hay exactamente un evento `estimation_generated` con el mismo `request_id` que la cabecera de la respuesta, con su `provider_request_id`, su coste y su duración;
+  - falta el evento `estimation_evaluated`.
+- **Algo secreto aparece en el log:** la API key, o el texto de la transcripción, o solo su comienzo. Se comprueba en el propio archivo de log, no en la pantalla de GitHub, que oculta los secrets pero no prueba que la aplicación no los haya escrito.
+
+Una nota igual o superior a `min_score`, pero inferior a 1,0, no hace fallar el job: aparece como **aviso** (_warning_) con los problemas detectados, para ver la deriva sin gastar otra ejecución. El resumen de la ejecución (la página del run en GitHub) muestra una tabla con el modelo y su versión exacta, los tokens, el coste, la duración, la nota, las comprobaciones fallidas y los dos identificadores de petición. El log del servidor se muestra siempre, en el paso _Server log_.
+
+Ejemplo real (29/11/2026): nota 0,909, pasa con un aviso porque el modelo indicó 3 semanas y la regla da 4 (136 h / (1,5 FTE × 30 h) = 3,02, que se redondea hacia arriba).
+
+El script solo usa la biblioteca estándar de Python, y sus comprobaciones tienen tests sin red (`tests/test_live_check.py`). Se puede ejecutar en local sobre una respuesta guardada:
+
+```bash
+curl -s -o estimate.json -D headers.txt -w '%{http_code}' -X POST localhost:8000/api/v1/estimate \
+  -H "Content-Type: application/json" -d @transcripciones/curso-landing.json > status.txt
+python3 scripts/check_live_estimation.py --status "$(cat status.txt)" --body estimate.json \
+  --headers headers.txt --log server.log --transcription transcripciones/curso-landing.json
+```
 
 ## Desarrollo
 

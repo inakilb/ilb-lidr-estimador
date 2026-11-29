@@ -37,7 +37,7 @@ docker build -t estimador-cag . && docker run --rm -p 8000:8000 --env-file .env 
 
 `pyproject.toml` + `uv.lock` are the source of truth. `requirements.txt` is generated from the lock for pip users (`pip install -r requirements.txt`): never edit it by hand. The project has no build backend. `app` is imported from the repo root, so run commands from there.
 
-Tests live in `tests/` (pytest, dev dependency; `conftest.py` isolates every test from `.env` and the environment, `helpers.py` has fake SDK clients). CI is `.github/workflows/ci.yml`: locked sync, `requirements.txt` vs `uv.lock` check, pytest, and a uvicorn smoke test with dummy keys. A manual-only `live` job uses the `ANTHROPIC_API_KEY` repository secret. ruff (dev dependency, pinned by `uv.lock`) is configured in `pyproject.toml` with the course settings (`line-length = 100`, `target-version = "py311"`, default rules), Python files only, `fastapi.Depends` allowed for B008 and `helpers` treated as first-party; CI runs `ruff check` and `ruff format --check`, so keep code formatted.
+Tests live in `tests/` (pytest, dev dependency; `conftest.py` isolates every test from `.env` and the environment, `helpers.py` has fake SDK clients). CI is `.github/workflows/ci.yml`: locked sync, `requirements.txt` vs `uv.lock` check, pytest, and a uvicorn smoke test with dummy keys. A manual-only `live` job uses the `ANTHROPIC_API_KEY` repository secret, runs the service with `APP_ENV=production` and checks the run with `scripts/check_live_estimation.py` (standard library only, also runs on an older system python3; tested offline in `tests/test_live_check.py`): response, `validation.score >= min_score` (workflow input, default 0.8; below 1.0 passes with a warning), JSON log events matching the `X-Request-ID`, no key or transcription in the log (checked on decoded text too: the JSON renderer escapes non-ASCII), and a job summary table. ruff (dev dependency, pinned by `uv.lock`) is configured in `pyproject.toml` with the course settings (`line-length = 100`, `target-version = "py311"`, default rules), Python files only, `fastapi.Depends` allowed for B008 and `helpers` treated as first-party; CI runs `ruff check` and `ruff format --check`, so keep code formatted.
 
 ## Target architecture
 
@@ -61,6 +61,7 @@ app/
   context/examples.py     ESTIMATION_EXAMPLES: list of {meeting_summary, estimation} (>= 2, fictitious)
 transcripciones/          sample request bodies {"transcription": ...} for curl -d @file (extra, not in the course layout)
 tests/                    pytest suite, one module per main spec (extra)
+scripts/                  check_live_estimation.py, used by the CI live job (extra)
 .github/workflows/ci.yml  CI pipeline: test, docker and manual live jobs (extra)
 Dockerfile                multi-stage uv image, non-root, HEALTHCHECK requires /health status ok (extra)
 docker-compose.yml        development compose: env_file .env, bind mount app/, --reload (extra)

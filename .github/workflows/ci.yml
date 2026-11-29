@@ -6,7 +6,10 @@
 # - docker: builds the image, runs the container with dummy keys, waits until Docker
 #   reports it healthy and checks /health and /docs (no LLM calls, no secrets).
 # - live: optional, manual only (Actions > CI > Run workflow > live). Sends one real
-#   estimation using the ANTHROPIC_API_KEY repository secret (~$0.01 per run).
+#   estimation using the ANTHROPIC_API_KEY repository secret (~$0.01 per run), with the
+#   service in APP_ENV=production (JSON logs). scripts/check_live_estimation.py checks the
+#   response, its evaluation (validation.score >= min_score), the JSON log events and that
+#   neither the key nor the transcription is logged, and writes a job summary.
 
 name: CI
 
@@ -19,6 +22,10 @@ on:
         description: "Run the live estimation check (uses the ANTHROPIC_API_KEY secret, ~$0.01)"
         type: boolean
         default: false
+      min_score:
+        description: "Live check: minimum validation.score, 0 to 1 (below 1.0 passes with a warning)"
+        type: string
+        default: "0.8"
 
 permissions:
   contents: read
@@ -150,6 +157,7 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       LLM_PROVIDER: anthropic
       LOG_LEVEL: INFO
+      APP_ENV: production
     steps:
       - uses: actions/checkout@v4
 
@@ -182,21 +190,23 @@ jobs:
 
       - name: Estimate transcripciones/curso-landing.json
         run: |
-          code=$(curl -s -o estimate.json -w '%{http_code}' --max-time 120 -X POST http://localhost:8000/api/v1/estimate \
+          code=$(curl -s -o estimate.json -D headers.txt -w '%{http_code}' --max-time 120 \
+            -X POST http://localhost:8000/api/v1/estimate \
             -H "Content-Type: application/json" -d @transcripciones/curso-landing.json)
           echo "POST /api/v1/estimate -> $code"
-          python3 - "$code" <<'EOF'
-          import json, sys
-          body = json.load(open("estimate.json"))
-          assert sys.argv[1] == "200", body
-          assert body["estimation"].strip(), "empty estimation"
-          print("model:", body["model"], "| provider:", body["provider"])
-          print("usage:", body["usage"], "| cost USD:", body["estimated_cost_usd"])
-          print(body["estimation"])
-          EOF
+          echo "$code" > status.txt
+          jq -r '.estimation // empty' estimate.json || cat estimate.json
+
+      - name: Check the response, evaluation and logs
+        env:
+          MIN_SCORE: ${{ inputs.min_score }}
+        run: |
+          python3 scripts/check_live_estimation.py --status "$(cat status.txt)" \
+            --body estimate.json --headers headers.txt --log server.log \
+            --transcription transcripciones/curso-landing.json --min-score "${MIN_SCORE:-0.8}"
 
       - name: Server log
-        if: failure()
+        if: always()
         run: cat server.log || true
 
       - name: Stop the service

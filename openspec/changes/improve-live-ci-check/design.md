@@ -29,6 +29,7 @@
 ## Decisions
 
 - **A script instead of inline Python in YAML.**
+  - Found during implementation: the script uses `from __future__ import annotations`, so it also runs on an older system `python3` (this machine has 3.8). The runner's Python is newer, but the script shouldn't depend on it.
   - `scripts/check_live_estimation.py`, standard library only, runs with `python3 scripts/check_live_estimation.py --status <code> --body estimate.json --headers headers.txt --log server.log --transcription transcripciones/curso-landing.json --min-score <input>`.
   - It reads the API key from the environment (`ANTHROPIC_API_KEY`), never from an argument, so it doesn't appear in the command line.
   - Each check that fails adds a message; the script prints them all, and exits 1 if there are any, so one run shows every problem at once.
@@ -42,6 +43,7 @@
   - **Exactly one `estimation_generated` event with the response's request ID.** The request ID is read from the response headers, saved with `curl -D headers.txt` and matched case-insensitively. That event must have `provider_request_id` (non-empty), a number `cost_usd`, and a number `llm_duration_ms`.
   - **One `estimation_evaluated` event with the same request ID.**
   - **Secrecy:** the raw text of `server.log` must contain neither the key from the environment (when set) nor the transcription text, read from the transcription file and trimmed. This is checked on the file, not on GitHub's masked display.
+    - Found during implementation: structlog's `JSONRenderer` escapes non-ASCII characters (`Reunión` is written `Reuni\u00f3n`), so searching only the raw file would miss a leaked Spanish transcription. The checker also searches the decoded strings of every JSON event. It looks for the whole transcription (whitespace normalized) and for its first 40 characters, so a truncated leak, such as a preview, is caught too.
 - **Job summary:** when `GITHUB_STEP_SUMMARY` is set, a Markdown table is appended with the values from `estimation_generated` and `validation`, plus a pass or fail line. Locally, without the variable, the table goes to stdout.
 - **Workflow changes:**
   - the live job's env adds `APP_ENV: production`;
