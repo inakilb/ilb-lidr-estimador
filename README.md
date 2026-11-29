@@ -28,6 +28,7 @@ app/
 ├── model_catalog.py     # Catálogo de modelos LLM: proveedor, precios y opciones por modelo
 ├── logging_config.py    # Logs estructurados (structlog): JSON o consola según APP_ENV
 ├── middleware.py        # X-Request-ID por petición y registro de errores inesperados
+├── cors.py              # CORS configurable con CORS_ALLOWED_ORIGINS (desactivado por defecto)
 ├── routers/
 │   ├── __init__.py
 │   └── estimations.py   # POST /api/v1/estimate
@@ -114,14 +115,15 @@ docker run --rm -p 8000:8000 --env-file .env estimador-cag
 
 La configuración se carga desde las variables de entorno y desde el archivo `.env` (`app/config.py`). Si una variable está definida en los dos sitios, gana la del entorno. Una variable vacía se trata como no definida y toma su valor por defecto.
 
-| Variable            | Descripción                                       | Valor por defecto                                                     |
-| ------------------- | ------------------------------------------------- | --------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY` | API key de Anthropic                              | Sin valor por defecto (obligatoria si se usa Anthropic)               |
-| `OPENAI_API_KEY`    | API key de OpenAI                                 | Sin valor por defecto (obligatoria si se usa OpenAI)                  |
-| `LLM_PROVIDER`      | Proveedor a utilizar: `anthropic` o `openai`      | `anthropic`                                                           |
-| `LLM_MODEL`         | Modelo a utilizar                                 | El modelo económico del proveedor: `claude-haiku-4-5` o `gpt-4o-mini` |
-| `APP_ENV`           | Entorno de ejecución (`production`: logs en JSON) | `development`                                                         |
-| `LOG_LEVEL`         | Nivel de logging (`DEBUG` … `CRITICAL`)           | `DEBUG`                                                               |
+| Variable               | Descripción                                                                     | Valor por defecto                                                     |
+| ---------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`    | API key de Anthropic                                                            | Sin valor por defecto (obligatoria si se usa Anthropic)               |
+| `OPENAI_API_KEY`       | API key de OpenAI                                                               | Sin valor por defecto (obligatoria si se usa OpenAI)                  |
+| `LLM_PROVIDER`         | Proveedor a utilizar: `anthropic` o `openai`                                    | `anthropic`                                                           |
+| `LLM_MODEL`            | Modelo a utilizar                                                               | El modelo económico del proveedor: `claude-haiku-4-5` o `gpt-4o-mini` |
+| `APP_ENV`              | Entorno de ejecución (`production`: logs en JSON)                               | `development`                                                         |
+| `LOG_LEVEL`            | Nivel de logging (`DEBUG` … `CRITICAL`)                                         | `DEBUG`                                                               |
+| `CORS_ALLOWED_ORIGINS` | Orígenes de navegador permitidos (CORS), separados por comas. Ver [CORS](#cors) | Vacía: CORS desactivado                                               |
 
 > El enunciado del curso propone OpenAI (`gpt-4o-mini`) como proveedor por defecto. Por ahora este proyecto usa Anthropic, porque es el único proveedor con API key disponible. Con `LLM_PROVIDER=openai` se recupera el comportamiento del enunciado.
 
@@ -364,6 +366,24 @@ Ejemplo real (`APP_ENV=production`, `transcripciones/curso-landing.json`):
 **Nunca se registran las API keys ni el texto de la transcripción**, solo su longitud. Un test lo comprueba capturando todos los logs, en nivel DEBUG, de una petición correcta y de una fallida.
 
 Con Docker, los logs salen por la salida estándar del contenedor (`docker compose logs -f`). El health check llama a `/health` cada 30 segundos, así que verás un `request_completed` por cada comprobación.
+
+## CORS
+
+CORS decide qué **páginas web de otros orígenes** pueden leer las respuestas de la API desde el navegador. Por ejemplo, un frontend en `https://app.example.com` que llama a la API en `https://api.example.com`. Swagger (`/docs`) lo sirve la propia API, así que no lo necesita.
+
+Se configura con `CORS_ALLOWED_ORIGINS`, una lista de orígenes separados por comas:
+
+```bash
+CORS_ALLOWED_ORIGINS=https://app.example.com,http://localhost:5173
+```
+
+- **Vacía (por defecto), CORS está desactivado:** no se envía ninguna cabecera CORS, y ninguna página de otro origen puede leer las respuestas.
+- **Cada origen es `http(s)://host[:puerto]`,** sin ruta y sin barra final. **`*` no se admite:** hay que listar cada origen. Un valor incorrecto es un error de configuración, y `/health` lo muestra como `degraded` indicando la variable.
+- **Lo que se permite está fijado en el código, y solo los orígenes se configuran:** métodos `GET` y `POST`, cabeceras `Content-Type` y `X-Request-ID`, la cabecera de respuesta `X-Request-ID` visible para el frontend, **sin credenciales** (la API no usa cookies), y el navegador guarda la comprobación 10 minutos.
+
+> **CORS no es control de acceso.** Solo lo aplica el navegador. `curl`, Postman, un script o un servidor ignoran CORS y pueden llamar a la API igualmente. Además, una petición desde un origen no permitido puede llegar al servidor: el navegador solo impide que la página lea la respuesta. Restringir quién usa la API (una API key, reglas de red o un límite de peticiones) queda para un cambio futuro.
+
+La rama `session_2` del curso usa `allow_origins=["*"]` con `allow_credentials=True`. Los navegadores no aceptan `*` junto con credenciales, así que Starlette devuelve el origen de cada petición, sea cual sea, lo que abre la API a cualquier web. Por eso aquí no se copia.
 
 ## Verificación
 

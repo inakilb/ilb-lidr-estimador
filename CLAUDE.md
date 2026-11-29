@@ -49,6 +49,7 @@ app/
   model_catalog.py        LLM model catalog: per model provider/prices/request options; per provider default model and name pattern (extra)
   logging_config.py       structlog setup: JSON when APP_ENV=production, console otherwise, one format for app/uvicorn/SDK loggers; get_logger() (extra)
   middleware.py           request ID ASGI middleware: X-Request-ID, request_completed, unhandled_exception -> generic 500 (extra)
+  cors.py                 CORS from CORS_ALLOWED_ORIGINS, built lazily from the settings, off by default (extra)
   routers/__init__.py
   routers/estimations.py  POST /api/v1/estimate (router, settings dependency, HTTP error mapping)
   schemas/__init__.py
@@ -76,6 +77,7 @@ Request flow: router → `llm_service` → messages `[system]` (expert software 
 
 - Providers: **Anthropic (`claude-haiku-4-5`) is the default and the first one implemented**, because the user only has an Anthropic API key for now. `claude-haiku-5-5` is supported as an opt-in alternative (`LLM_MODEL=claude-haiku-5-5`): it is cheaper, has thinking on by default, and the service sends it `effort: low`. OpenAI (`gpt-4o-mini`, `LLM_PROVIDER=openai`) is implemented and verified live. `gpt-4o-mini` is deprecated by OpenAI but stays the default as the course model; `gpt-6-luna` is supported as an opt-in alternative (`LLM_MODEL=gpt-6-luna`, sent with `reasoning_effort: low`). Every model (provider, prices, request options) and each provider's default model and name pattern live in `app/model_catalog.py`: adding a model means adding one entry there. An `LLM_MODEL` from the other provider is rejected at startup. Providers are registered in `PROVIDERS` in `app/services/llm_service.py`; Gemini may be added later the same way.
 - Secrets: API keys only come from `.env` via `config.py`, never in code.
+- CORS: `CORS_ALLOWED_ORIGINS` (explicit `http(s)://host[:port]` origins, never `*`, no credentials; methods and headers fixed in `app/cors.py`). The middleware reads the settings per request, so an invalid value shows as `/health` degraded instead of a failed startup; it sits inside the request ID middleware. CORS is browser-only, not access control: API key auth and rate limiting are a planned future change.
 - Logging: structlog over the standard library (`app/logging_config.py`). In app modules use `log = get_logger(__name__)` from `app.logging_config` and log snake_case events with fields (`log.info("estimation_generated", model=..., cost_usd=...)`), not formatted strings. Never log API keys or the transcription text (only lengths). In tests, read events with `helpers.events(caplog, name)`. Every request gets an `X-Request-ID`; unexpected exceptions are logged by the middleware, not by a FastAPI exception handler (Starlette runs that outside user middleware).
 
 ## Exercise steps (one OpenSpec change each, committed per the Workflow cycle)
@@ -83,14 +85,15 @@ Request flow: router → `llm_service` → messages `[system]` (expert software 
 1. **Init project**: uv project, dependencies (`fastapi`, `uvicorn[standard]`, `pydantic-settings`, `openai` and/or `anthropic`, `python-dotenv`), full folder skeleton above.
 2. **Config**: `config.py` with Pydantic `BaseSettings` reading `.env`; `.env.example` with the variables and empty values; `.env` with real values and listed in `.gitignore`. Variables:
 
-   | Variable            | Description                       | Default                                                                      |
-   | ------------------- | --------------------------------- | ---------------------------------------------------------------------------- |
-   | `OPENAI_API_KEY`    | OpenAI API key                    | none (required if OpenAI is used)                                            |
-   | `ANTHROPIC_API_KEY` | Anthropic API key                 | none (required if Anthropic is used)                                         |
-   | `LLM_PROVIDER`      | Provider: `openai` or `anthropic` | `anthropic` (course default: `openai`)                                       |
-   | `LLM_MODEL`         | Model to use                      | provider's economy model, `claude-haiku-4-5` (course default: `gpt-4o-mini`) |
-   | `APP_ENV`           | Runtime environment               | `development`                                                                |
-   | `LOG_LEVEL`         | Logging level                     | `DEBUG`                                                                      |
+   | Variable               | Description                                              | Default                                                                      |
+   | ---------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------- |
+   | `OPENAI_API_KEY`       | OpenAI API key                                           | none (required if OpenAI is used)                                            |
+   | `ANTHROPIC_API_KEY`    | Anthropic API key                                        | none (required if Anthropic is used)                                         |
+   | `LLM_PROVIDER`         | Provider: `openai` or `anthropic`                        | `anthropic` (course default: `openai`)                                       |
+   | `LLM_MODEL`            | Model to use                                             | provider's economy model, `claude-haiku-4-5` (course default: `gpt-4o-mini`) |
+   | `APP_ENV`              | Runtime environment                                      | `development`                                                                |
+   | `LOG_LEVEL`            | Logging level                                            | `DEBUG`                                                                      |
+   | `CORS_ALLOWED_ORIGINS` | Browser origins allowed by CORS, comma-separated (extra) | empty: CORS off                                                              |
 
 3. **Static context**: `ESTIMATION_EXAMPLES` in `context/examples.py`, at least 2 entries, each with `meeting_summary` (what the client asked for) and `estimation` (Markdown: task breakdown with hours/costs, total, team, duration).
 4. **LLM service**: `services/llm_service.py` builds the system prompt + injected examples, sends the transcription as the user message, and returns the model output.

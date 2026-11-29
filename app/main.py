@@ -3,7 +3,7 @@
 Mounts the estimations router under `/api/v1`, exposes `GET /health`, redirects `/` to
 the Swagger UI at `/docs`, and configures structured logging at startup (JSON when
 `APP_ENV=production`, console otherwise; see `app.logging_config`). Every request gets a
-request ID (`app.middleware`).
+request ID (`app.middleware`). CORS follows `CORS_ALLOWED_ORIGINS` (`app.cors`, off by default).
 
 Run from the repository root: `uv run uvicorn app.main:app --reload`.
 """
@@ -17,6 +17,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from app.config import describe_config_error, get_settings
+from app.cors import ConfigurableCORSMiddleware
 from app.logging_config import configure_logging, get_logger
 from app.middleware import RequestIDMiddleware
 from app.routers import estimations
@@ -77,7 +78,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Outermost user middleware: every request (preflights and errors included) gets an ID.
+# Starlette runs the last added middleware first. CORS goes inside the request ID
+# middleware, so preflights and CORS-rejected requests also get an ID and are logged.
+app.add_middleware(ConfigurableCORSMiddleware)
 app.add_middleware(RequestIDMiddleware)
 
 app.include_router(estimations.router, prefix=API_PREFIX)

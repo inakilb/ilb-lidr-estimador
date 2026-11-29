@@ -7,15 +7,18 @@ from the repository root so `.env` is found.
 
 import re
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import SecretStr, ValidationError, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import SecretStr, ValidationError, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.model_catalog import DEFAULT_MODELS, MODEL_PATTERNS
 
 LLMProvider = Literal["openai", "anthropic"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+# An origin is scheme://host[:port]: no path, query or trailing slash, never a wildcard.
+_ORIGIN_RE = re.compile(r"https?://[A-Za-z0-9.-]+(:\d{1,5})?")
 
 
 class Settings(BaseSettings):
@@ -34,6 +37,35 @@ class Settings(BaseSettings):
     llm_model: str | None = None
     app_env: str = "development"
     log_level: LogLevel = "DEBUG"
+    # Browser origins allowed by CORS, comma-separated in the environment. Empty = CORS off.
+    # NoDecode: read the raw string instead of expecting a JSON list.
+    cors_allowed_origins: Annotated[list[str], NoDecode] = []
+
+    @field_validator("cors_allowed_origins", mode="before")
+    @classmethod
+    def _parse_origins(cls, value: object) -> list[str]:
+        """Split, trim and validate the origin list; reject wildcards and malformed origins."""
+        if value is None:
+            return []
+        entries = value.split(",") if isinstance(value, str) else list(value)
+        origins: list[str] = []
+        for raw in entries:
+            origin = str(raw).strip()
+            if not origin:
+                continue
+            if "*" in origin:
+                raise ValueError(
+                    f"CORS_ALLOWED_ORIGINS: wildcard origins are not allowed ({origin!r}); "
+                    "list each origin, e.g. https://app.example.com"
+                )
+            if not _ORIGIN_RE.fullmatch(origin):
+                raise ValueError(
+                    f"CORS_ALLOWED_ORIGINS: invalid origin {origin!r}; use scheme://host[:port] "
+                    "with http or https, without path or trailing slash"
+                )
+            if origin not in origins:
+                origins.append(origin)
+        return origins
 
     @model_validator(mode="after")
     def _check_provider(self) -> "Settings":

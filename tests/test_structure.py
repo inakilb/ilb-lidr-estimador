@@ -68,6 +68,7 @@ def test_env_example_has_only_empty_values():
         "LLM_MODEL",
         "APP_ENV",
         "LOG_LEVEL",
+        "CORS_ALLOWED_ORIGINS",
     }
     found = {}
     for line in (REPO_ROOT / ".env.example").read_text().splitlines():

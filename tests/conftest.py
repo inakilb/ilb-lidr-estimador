@@ -23,6 +23,7 @@ CONFIG_VARS = (
     "LLM_MODEL",
     "APP_ENV",
     "LOG_LEVEL",
+    "CORS_ALLOWED_ORIGINS",
 )
 
 
