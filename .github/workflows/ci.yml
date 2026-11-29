@@ -2,6 +2,8 @@
 #
 # - test: locked install, requirements.txt in sync with uv.lock, offline test suite, and a
 #   smoke test of the real app started with uvicorn (dummy keys, no LLM calls, no cost).
+# - docker: builds the image, runs the container with dummy keys, waits until Docker
+#   reports it healthy and checks /health and /docs (no LLM calls, no secrets).
 # - live: optional, manual only (Actions > CI > Run workflow > live). Sends one real
 #   estimation using the ANTHROPIC_API_KEY repository secret (~$0.01 per run).
 
@@ -86,6 +88,51 @@ jobs:
       - name: Stop the service
         if: always()
         run: pkill -f "uvicorn app.main:app" || true
+
+  docker:
+    name: Docker image and container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t estimador-cag:ci .
+
+      - name: Run the container (dummy keys)
+        run: |
+          docker run -d --name estimador-ci -p 8000:8000 \
+            -e LLM_PROVIDER=anthropic -e ANTHROPIC_API_KEY=ci-dummy-key -e LOG_LEVEL=INFO \
+            --health-interval 5s --health-start-period 5s \
+            estimador-cag:ci
+
+      - name: Wait until Docker reports the container healthy
+        run: |
+          for i in $(seq 1 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' estimador-ci)
+            echo "health: $status"
+            [ "$status" = healthy ] && exit 0
+            sleep 2
+          done
+          echo "::error::the container did not become healthy within 60 s"
+          exit 1
+
+      - name: Check /health and /docs
+        run: |
+          code=$(curl -s -o health.json -w '%{http_code}' http://localhost:8000/health)
+          echo "GET /health -> $code: $(cat health.json)"
+          test "$code" = 200
+          python3 -c "import json; b = json.load(open('health.json')); assert b['status'] == 'ok', b"
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/docs)
+          echo "GET /docs -> $code"
+          test "$code" = 200
+
+      - name: Container logs
+        if: failure()
+        run: docker logs estimador-ci || true
+
+      - name: Remove the container
+        if: always()
+        run: docker rm -f estimador-ci || true
 
   live:
     name: Live estimation (manual)

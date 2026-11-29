@@ -30,6 +30,8 @@ uv add <pkg>                              # add a dependency (then re-export req
 uv run uvicorn app.main:app --reload      # run the API, http://localhost:8000 (Swagger at /docs)
 uv export --no-hashes --no-emit-project --no-dev --format requirements-txt -o requirements.txt
 uv run pytest                             # offline test suite (no LLM calls, no keys, ignores .env)
+docker compose up --build                 # alternative: run in Docker (reads .env via env_file, bind-mounts app/, --reload)
+docker build -t estimador-cag . && docker run --rm -p 8000:8000 --env-file .env estimador-cag
 ```
 
 `pyproject.toml` + `uv.lock` are the source of truth. `requirements.txt` is generated from the lock for pip users (`pip install -r requirements.txt`): never edit it by hand. The project has no build backend. `app` is imported from the repo root, so run commands from there.
@@ -51,7 +53,10 @@ app/
   context/examples.py     ESTIMATION_EXAMPLES: list of {meeting_summary, estimation} (>= 2, fictitious)
 transcripciones/          sample request bodies {"transcription": ...} for curl -d @file (extra, not in the course layout)
 tests/                    pytest suite, one module per main spec (extra)
-.github/workflows/ci.yml  CI pipeline (extra)
+.github/workflows/ci.yml  CI pipeline: test, docker and manual live jobs (extra)
+Dockerfile                multi-stage uv image, non-root, HEALTHCHECK requires /health status ok (extra)
+docker-compose.yml        development compose: env_file .env, bind mount app/, --reload (extra)
+.dockerignore             keeps .env, .git, tests, docs out of the build context (extra)
 .env                      real values, gitignored
 .env.example              same variables, empty values, committed
 .gitattributes            forces LF line endings on every platform (extra)

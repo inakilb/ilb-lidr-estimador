@@ -36,6 +36,9 @@ app/
 transcripciones/         # Peticiones de ejemplo ({"transcription": ...}) para probar el endpoint
 tests/                   # Tests automáticos (pytest), sin llamadas al LLM
 .github/workflows/ci.yml # Pipeline de CI (GitHub Actions)
+Dockerfile               # Imagen del servicio (build multietapa con uv)
+docker-compose.yml       # Arranque con Docker para desarrollo
+.dockerignore            # Qué no entra en la imagen (incluido .env)
 openspec/                # Especificaciones y cambios (desarrollo con OpenSpec)
 .env.example             # Variables de entorno necesarias (sin valores)
 pyproject.toml / uv.lock # Dependencias (requirements.txt se genera desde el lock)
@@ -77,6 +80,28 @@ Con el servidor arrancado:
 ```
 
 Siempre responde 200. Si la configuración no es válida (por ejemplo, falta la API key), devuelve `"status": "degraded"`, `"llm": null` y un `detail` con el problema. Por eso un monitor o la pipeline de CI deben comprobar el campo `status`, no solo el código HTTP. Los logs de la aplicación usan el nivel de `LOG_LEVEL`.
+
+## Docker
+
+Alternativa a `uv`: solo necesitas Docker (por ejemplo, Docker Desktop) y no hace falta tener Python instalado.
+
+```bash
+cp .env.example .env               # y rellenar la API key
+docker compose up --build          # http://localhost:8000 (Swagger en /docs)
+docker compose down                # parar y borrar el contenedor
+```
+
+`docker-compose.yml` está pensado para desarrollo: monta `app/` dentro del contenedor y arranca uvicorn con `--reload`, así que los cambios en el código se aplican sin reconstruir la imagen. Para ejecutar la imagen tal cual, sin montaje ni recarga:
+
+```bash
+docker build -t estimador-cag .
+docker run --rm -p 8000:8000 --env-file .env estimador-cag
+```
+
+- **Imagen.** Build en dos etapas con uv (versión fijada) y dependencias instaladas con `uv sync --locked` desde `uv.lock`. La imagen final solo contiene el entorno virtual y `app/`, ocupa unos 230 MB y se ejecuta con un usuario sin privilegios.
+- **Sin secretos en la imagen.** `.dockerignore` excluye `.env`, y la configuración (API keys, proveedor, modelo) llega como variables de entorno al arrancar el contenedor.
+- **Health check.** Docker consulta `/health` cada 30 s y solo marca el contenedor como _healthy_ si responde `"status": "ok"`. Si falta la API key, el servicio arranca igualmente y `/health` devuelve `degraded`, pero Docker marca el contenedor como _unhealthy_. Puedes verlo con `docker ps`.
+- **CI.** El job `docker` de la pipeline construye la imagen, arranca el contenedor con claves ficticias y espera a que Docker lo marque como _healthy_.
 
 ## Configuración
 

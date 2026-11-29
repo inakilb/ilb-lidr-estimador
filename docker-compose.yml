@@ -1,0 +1,36 @@
+# Docker Compose configuration for local development.
+# Usage: cp .env.example .env (and fill in your API key), then
+#   docker compose up --build
+# For production, remove the bind mount and the --reload command override
+# (or run the image directly: docker run --env-file .env -p 8000:8000 <image>).
+
+services:
+  estimator:
+    build: .
+    container_name: estimator
+    ports:
+      - "8000:8000"
+
+    # Load environment variables (API keys, provider, model, log level) from the
+    # local .env file. The file itself is never copied into the image.
+    env_file:
+      - .env
+
+    # Bind-mount the app/ directory so code changes are reflected immediately
+    # inside the container without rebuilding the image.
+    volumes:
+      - ./app:/app/app
+
+    # Override the default CMD to enable auto-reload on file changes.
+    # Remove --reload for production deployments.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+    restart: unless-stopped
+
+    # Same probe as the image: passes only when /health reports "status": "ok".
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json, urllib.request; body = json.load(urllib.request.urlopen('http://localhost:8000/health', timeout=4)); raise SystemExit(0 if body.get('status') == 'ok' else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

@@ -1,0 +1,37 @@
+# Keep the build context small and free of secrets. Only pyproject.toml, uv.lock
+# and app/ are needed to build the image.
+
+# Secrets and local environments — never sent to the build
+.env
+.venv
+venv
+
+# Version control and CI
+.git
+.gitignore
+.gitattributes
+.github
+
+# Python and tool caches
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+*.egg-info
+dist
+build
+
+# Editors and OS files
+.DS_Store
+.idea
+.vscode
+.claude
+
+# Docs, specs, tests and samples (not needed at run time)
+README.md
+CLAUDE.md
+openspec
+_docs
+tests
+transcripciones
+requirements.txt
