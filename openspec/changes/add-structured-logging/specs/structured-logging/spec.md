@@ -1,0 +1,120 @@
+# Spec
+
+## ADDED Requirements
+
+### Requirement: Structured log events
+
+The application SHALL log through structlog. Every log line SHALL be one event with these fields:
+
+- `timestamp`: ISO 8601, UTC;
+- `level`;
+- `logger`: the logger name;
+- `event`: a short snake_case event name;
+- the event's own fields;
+- `request_id`, when the event happens while a request is being handled.
+
+The application SHALL log at least these events:
+
+| Event | Level | Fields |
+| ----- | ----- | ------ |
+| `app_started` | INFO | `version`, `environment`, `provider`, `model`, `log_level` |
+| `app_stopped` | INFO | none |
+| `invalid_configuration` | ERROR | `problems` (variable names and reasons, no values) |
+| `estimation_generated` | INFO | `provider`, `model`, `model_snapshot`, `provider_request_id`, `stop_reason`, `use_examples`, `transcription_chars`, `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `cost_usd`, `llm_duration_ms` |
+| `estimation_evaluated` | INFO | `is_estimation`, `score`, `failed` |
+| `estimation_incomplete` | WARNING | the same fields as `estimation_generated`, plus `reason` (`truncated` or `refused`) |
+| `llm_request_failed` | WARNING | `provider`, `model`, `error_type` (the service error class), `upstream_status` (when the provider returned one), `retry_after` (when given), `error`, `llm_duration_ms` |
+| `estimation_failed` | WARNING | `status_code`, `error_type` |
+
+A provider failure SHALL produce exactly one `llm_request_failed` event (in the service) and one `estimation_failed` event (in the router, for the HTTP mapping), not two descriptions of the same failure. `llm_duration_ms` SHALL measure only the provider call, with a monotonic clock.
+
+#### Scenario: Estimation events have fields
+
+- **WHEN** an estimation is generated
+- **THEN** an `estimation_generated` event is logged with every field in the table as a separate field, and an `estimation_evaluated` event with `score` and `failed`
+
+#### Scenario: Cost logged for an incomplete answer
+
+- **WHEN** the provider's answer is truncated (`max_tokens` or `length`) or refused
+- **THEN** an `estimation_incomplete` event is logged with the token counts, `cost_usd` and `reason`, before the 502 is returned
+
+#### Scenario: Provider failure logged once
+
+- **WHEN** the provider returns 429 with `Retry-After: 30`
+- **THEN** one `llm_request_failed` event is logged with `upstream_status` 429 and `retry_after` 30, and one `estimation_failed` event with `status_code` 503
+
+### Requirement: Renderer by environment
+
+With `APP_ENV=production`, each log line SHALL be a single JSON object. With any other `APP_ENV`, log lines SHALL be rendered in structlog's human-readable console format.
+
+#### Scenario: JSON in production
+
+- **WHEN** the application runs with `APP_ENV=production` and logs an event
+- **THEN** the line parses as JSON, with `timestamp`, `level`, `logger` and `event` keys
+
+#### Scenario: Console in development
+
+- **WHEN** the application runs with `APP_ENV=development`
+- **THEN** log lines are human-readable, not JSON
+
+### Requirement: One format for all loggers
+
+Logs from the standard library's `logging`, including uvicorn's server logs and the Anthropic and OpenAI SDKs, SHALL be rendered with the same processors and renderer as the application's own events. `LOG_LEVEL` SHALL set the level of the `app` loggers. Third-party loggers SHALL default to WARNING, except `anthropic._base_client` and `openai._base_client`, which SHALL be at INFO so the SDKs' automatic retries ("Retrying request to … in N seconds") are visible.
+
+#### Scenario: Third-party log in JSON
+
+- **WHEN** `APP_ENV=production` and a standard-library logger outside `app` (for example `uvicorn.error`) logs a warning
+- **THEN** the line is a JSON object with the same keys as the application's events
+
+#### Scenario: SDK debug output stays quiet
+
+- **WHEN** `LOG_LEVEL=DEBUG`
+- **THEN** `app` loggers emit DEBUG events, and the `anthropic`, `openai` and `httpx2` loggers still filter below WARNING
+
+#### Scenario: SDK retry visible
+
+- **WHEN** the Anthropic SDK retries a request after a 529 and logs it at INFO on `anthropic._base_client`
+- **THEN** the retry appears in the output, in the shared format, with the request's `request_id`
+
+### Requirement: Request ID
+
+Each HTTP request SHALL get a request ID. The ID is the incoming `X-Request-ID` header when it is 1–64 characters of letters, digits, `-`, `_` and `.`; otherwise a new UUID4. The ID SHALL be:
+
+- bound to every log event emitted while handling the request;
+- returned in the `X-Request-ID` response header, for errors too;
+- recorded in one `request_completed` event per request, with `method`, `path`, `status_code` and `duration_ms`.
+
+uvicorn's own access log SHALL be disabled, so each request is logged once.
+
+#### Scenario: Generated request ID
+
+- **WHEN** a request arrives without `X-Request-ID`
+- **THEN** the response has an `X-Request-ID` header with a UUID, and the request's log events carry the same `request_id`
+
+#### Scenario: Propagated request ID
+
+- **WHEN** a request arrives with `X-Request-ID: abc-123`
+- **THEN** the response header and the log events use `abc-123`
+
+#### Scenario: Unsafe request ID replaced
+
+- **WHEN** a request arrives with an `X-Request-ID` containing spaces, newlines or more than 64 characters
+- **THEN** a new UUID is used instead
+
+### Requirement: Unexpected errors logged
+
+An exception that no handler maps to an HTTP error SHALL be logged once as an `unhandled_exception` event at ERROR level, with the exception type, the traceback, `method`, `path` and `request_id`. The client SHALL receive a 500 with a generic `detail` (no exception text) and the `X-Request-ID` header, and the request SHALL still produce its `request_completed` event with `status_code` 500.
+
+#### Scenario: Bug in the service
+
+- **WHEN** the service raises an unexpected `RuntimeError` while handling `POST /api/v1/estimate`
+- **THEN** the response is 500 with `X-Request-ID`, an `unhandled_exception` event with the traceback and that `request_id` is logged, and a `request_completed` event with `status_code` 500 follows
+
+### Requirement: No secrets or transcriptions in logs
+
+Log events SHALL NOT contain API key values or the transcription text. They MAY contain lengths, counts, model names, token usage, costs and evaluation results.
+
+#### Scenario: Key and transcription absent
+
+- **WHEN** an estimation is requested with a fake API key and a distinctive transcription, and all log output is captured
+- **THEN** neither the key nor the transcription text appears in it
