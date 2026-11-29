@@ -17,12 +17,14 @@ Defines the HTTP contract for estimations: the `POST /estimate` route (served at
 
 ### Requirement: Request schema
 
-The request body SHALL be validated by `EstimationRequest`, with a single required field `transcription`:
+The request body SHALL be validated by `EstimationRequest`, with a required field `transcription`:
 
 - surrounding whitespace is trimmed;
 - after trimming, values shorter than 50 characters are rejected (as in the course's `session_2` branch), which also covers empty and whitespace-only values;
 - values longer than 50,000 characters are rejected;
 - unknown fields are ignored.
+
+It SHALL also accept the optional fields `use_examples` (boolean, default `true`), `evaluate` (boolean, default `true`) and `model` (string or null, default `null`), defined in `request-options`, and SHALL pass them to the LLM service.
 
 The schema SHALL include an example transcription for the API documentation, and SHALL declare the minimum and maximum lengths in the OpenAPI schema.
 
@@ -51,22 +53,28 @@ The schema SHALL include an example transcription for the API documentation, and
 - **WHEN** the transcription has leading or trailing whitespace
 - **THEN** the LLM service receives it trimmed
 
+#### Scenario: Options passed to the service
+
+- **WHEN** the request sets `use_examples`, `evaluate` or `model`
+- **THEN** the LLM service receives those values; when omitted, it receives `true`, `true` and `null`
+
 ### Requirement: Response schema
 
 A successful response SHALL match `EstimationResponse`:
 
 - `estimation` (string): the Markdown estimation;
-- `model` (string);
+- `model` (string): the model used;
 - `provider` (string);
 - `usage` (object): `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens` (integers);
 - `estimated_cost_usd` (number or null);
 - `generated_at` (an ISO 8601 UTC timestamp);
-- `validation` (object): the automatic evaluation of the estimation, with `is_estimation` (boolean), `score` (number from 0 to 1, or null when the text is not an estimation), `checks` (an object mapping each check name to `true`, `false` or `null` for not applicable) and `issues` (a list of strings).
+- `use_examples` (boolean): whether the system prompt included the examples;
+- `validation` (object or null): the automatic evaluation of the estimation, with `is_estimation` (boolean), `score` (number from 0 to 1, or null when the text is not an estimation), `checks` (an object mapping each check name to `true`, `false` or `null` for not applicable) and `issues` (a list of strings); `null` when the request sets `evaluate` false.
 
 #### Scenario: Course fields plus extras
 
 - **WHEN** the LLM service returns a result
-- **THEN** the response body contains `estimation`, `model` and `provider` with the result's values, the four token counts under `usage`, `estimated_cost_usd`, a UTC `generated_at`, and `validation` with the result's evaluation
+- **THEN** the response body contains `estimation`, `model` and `provider` with the result's values, the four token counts under `usage`, `estimated_cost_usd`, a UTC `generated_at`, `use_examples`, and `validation` with the result's evaluation
 
 #### Scenario: Validation of a non-estimation answer
 
@@ -77,6 +85,7 @@ A successful response SHALL match `EstimationResponse`:
 
 Service failures SHALL be returned as JSON errors with a `detail` message and these status codes:
 
+- `UnsupportedModelError` → 422;
 - `UnsupportedProviderError` → 501;
 - `LLMUpstreamError` with `retryable` true → 503, with a `Retry-After` header;
 - `LLMUpstreamError` with `retryable` false → 502;
@@ -84,6 +93,11 @@ Service failures SHALL be returned as JSON errors with a `detail` message and th
 - invalid configuration when loading the settings → 500.
 
 No `detail` message SHALL contain an API key.
+
+#### Scenario: Model not allowed
+
+- **WHEN** the service raises `UnsupportedModelError` for the request's `model`
+- **THEN** the response is 422 with the error's message in `detail`
 
 #### Scenario: Provider temporarily unavailable
 
