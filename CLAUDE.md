@@ -54,6 +54,7 @@ tests/                    pytest suite, one module per main spec (extra)
 .github/workflows/ci.yml  CI pipeline (extra)
 .env                      real values, gitignored
 .env.example              same variables, empty values, committed
+.gitattributes            forces LF line endings on every platform (extra)
 .gitignore
 pyproject.toml
 README.md
