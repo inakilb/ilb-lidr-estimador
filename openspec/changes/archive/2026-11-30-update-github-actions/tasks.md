@@ -13,8 +13,8 @@
 
 ## 3. Verification
 
-- [ ] 3.1 After the push, you check the `push` run: all jobs pass, no "Node.js 20 is deprecated" annotation, and the setup-uv step shows the cache saved
-- [ ] 3.2 You run the manual `live` job: it passes, with no runtime deprecation annotation
+- [x] 3.1 After the push, you check the `push` run: all jobs pass, no "Node.js 20 is deprecated" annotation, and the setup-uv step shows the cache saved
+- [x] 3.2 You run the manual `live` job: it passes, with no runtime deprecation annotation
 
 ## 4. Documentation
 
