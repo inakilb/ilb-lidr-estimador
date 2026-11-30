@@ -2,13 +2,13 @@
 
 ## Purpose
 
-Defines the automated validation of the project: the offline pytest suite (no LLM calls, no keys, isolated from `.env`), the folder-structure checks, and the GitHub Actions workflow with its locked install, `requirements.txt` check, smoke test of the running service, and optional manual live check.
+Defines the automated validation of the project: the offline pytest suite (no LLM calls, no keys, isolated from `.env`), the folder-structure checks, and the GitHub Actions workflow with its locked install, `requirements.txt` check, smoke tests of the running service and of the Streamlit chat UI, and optional manual live check.
 
 ## Requirements
 
 ### Requirement: Offline test suite
 
-The repository SHALL contain a `tests/` suite, runnable with `uv run pytest` from the repository root, that checks the behavior defined in the main specs (`project-structure`, `app-config`, `estimation-examples`, `llm-estimation-service`, `estimate-endpoint`, `fastapi-app`) and the sample transcriptions. The suite SHALL make no network calls to LLM providers and SHALL need no real API keys. It SHALL NOT read the developer's `.env` file.
+The repository SHALL contain a `tests/` suite, runnable with `uv run pytest` from the repository root, that checks the behavior defined in the main specs (`project-structure`, `app-config`, `estimation-examples`, `llm-estimation-service`, `estimate-endpoint`, `fastapi-app`, `streamlit-chat`) and the sample transcriptions. The suite SHALL make no network calls to LLM providers and SHALL need no real API keys. It SHALL NOT read the developer's `.env` file.
 
 #### Scenario: Suite passes without secrets
 
@@ -142,3 +142,17 @@ Every `uses:` in `.github/workflows/ci.yml` SHALL reference the action by a full
 
 - **WHEN** the workflow runs on GitHub after the update
 - **THEN** no job shows a "Node.js 20 is deprecated" annotation
+
+### Requirement: Smoke test of the chat UI
+
+The `test` job SHALL start the Streamlit app with `streamlit run streamlit_app.py` in headless mode, using dummy API keys supplied through environment variables, and SHALL check that Streamlit's health endpoint (`/_stcore/health`) answers 200 and that the page (`/`) answers 200. The check SHALL make no LLM call, and the app SHALL be stopped at the end of the job.
+
+#### Scenario: UI starts
+
+- **WHEN** the UI smoke-test step runs
+- **THEN** `/_stcore/health` and `/` answer 200
+
+#### Scenario: UI fails to start
+
+- **WHEN** `streamlit run streamlit_app.py` exits or does not answer within 30 seconds
+- **THEN** the workflow fails and shows the Streamlit log

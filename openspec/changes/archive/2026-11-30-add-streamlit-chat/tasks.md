@@ -32,7 +32,7 @@
 
 ## 5. Verification
 
-- [ ] 5.1 Local run: `uv run streamlit run streamlit_app.py` with the real `.env`; paste `transcripciones/curso-landing.json`'s transcription and get an estimation (live, about $0.01); paste a second one and check both stay on screen; paste a short text and check the validation reply
+- [x] 5.1 Local run: `uv run streamlit run streamlit_app.py` with the real `.env`; paste `transcripciones/curso-landing.json`'s transcription and get an estimation (live, about $0.01); paste a second one and check both stay on screen; paste a short text and check the validation reply
 - [x] 5.2 The service's log events appear in the Streamlit terminal, without the key or the transcription
 
 ## 6. Documentation
