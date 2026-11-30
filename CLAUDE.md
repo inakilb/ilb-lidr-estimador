@@ -60,7 +60,7 @@ app/
   services/evaluation.py  evaluate_estimation(): rule checks on the Spanish output (sections, table, row costs, even hours, subtotal, contingency, total, VAT, duration, number format), score + issues, no LLM call (extra, adapted from session_2_live)
   context/__init__.py
   context/examples.py     ESTIMATION_EXAMPLES: list of {meeting_summary, estimation} (>= 2, fictitious)
-streamlit_app.py          Streamlit chat UI (session 3): one transcription per message -> stream_estimation() rendered with st.write_stream (stream closed in a finally; partial text discarded on error), history in st.session_state.turns ({transcription, reply}; a past turn with no reply is drawn as interrupted, since fast reruns start the new run before the old one stops), keys from .env via get_settings()
+streamlit_app.py          Streamlit chat UI (session 3): one transcription per message -> stream_estimation() rendered with st.write_stream (stream closed in a finally; partial text discarded on error), history in st.session_state.turns ({transcription, reply}; a past turn with no reply is drawn as interrupted, since fast reruns start the new run before the old one stops); sidebar: last estimation metrics (reply["metrics"], a JSON-safe summary of EstimationResult, box filled at the end of the run), configured model, system prompt, CAG examples, keys from .env via get_settings()
 .streamlit/config.toml    headless, no usage stats, no error details on the page (tracked, no secrets; secrets.toml gitignored and unused)
 transcripciones/          sample request bodies {"transcription": ...} for curl -d @file (extra, not in the course layout)
 tests/                    pytest suite, one module per main spec (extra)
@@ -110,7 +110,7 @@ Request flow: router → `llm_service` → messages `[system]` (expert software 
 
 1. **`add-streamlit-chat`** (level 1, done): chat with `st.chat_message` / `st.chat_input`; each message is one independent estimation (earlier turns are never sent to the LLM); same CAG system prompt; input validated with `EstimationRequest`; errors with `st.error`, no tracebacks.
 2. **`add-streaming-estimation`** (level 2, done): `stream_estimation()` generator in `llm_service` for both providers, `st.write_stream`.
-3. **`add-cag-sidebar`** (level 3): sidebar with the system prompt, the examples and the last call's metrics (model, tokens, response time, cost, score).
+3. **`add-cag-sidebar`** (level 3, done): sidebar with the system prompt, the examples and the last call's metrics (model, tokens, response time, cost, score).
 4. **`add-estimation-report`** (extra): request options in the sidebar and downloadable HTML reports (per estimation, and a session comparison including the transcription); browser download only, nothing stored server-side.
 
 Session 3 checklist: `streamlit run streamlit_app.py` opens a chat; a pasted transcription gets an estimation; the conversation stays on screen; the answer streams; the API key comes from `.env`, not the code.

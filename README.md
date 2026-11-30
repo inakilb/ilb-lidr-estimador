@@ -109,6 +109,17 @@ Streamlit está en el grupo de dependencias `ui`, que `uv sync` instala por defe
 - **Logs.** Los eventos del servicio (`estimation_generated` con `streamed: true`, `estimation_evaluated`, `estimation_cancelled`…) se escriben en la terminal donde se ejecuta Streamlit, con el formato de `APP_ENV`. No llevan `request_id`, porque no pasan por el middleware de FastAPI.
 - **Uso local.** Cualquiera que acceda al puerto de Streamlit puede gastar tu API key. Úsala en local.
 
+**Panel lateral.** Muestra con qué trabaja el modelo y lo que ha costado la última estimación. No llama al LLM.
+
+| Sección            | Qué muestra                                                                                                                                                                                                                                                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Última estimación  | Proveedor y modelo; **tokens de entrada** (el total que lee el modelo, desglosado en sin caché, leídos de caché y escritos en caché); **tokens de salida**; **tiempo de respuesta** de la llamada al LLM y tiempo hasta el primer fragmento; **coste** en USD; nota de la evaluación automática y comprobaciones fallidas |
+| Modelo configurado | Proveedor y modelo de `.env`, o el problema de configuración (sin mostrar valores)                                                                                                                                                                                                                                        |
+| System prompt      | El prompt exacto que se envía (`build_system_prompt()`), de solo lectura y con botón de copiar                                                                                                                                                                                                                            |
+| Contexto CAG       | Los 7 ejemplos de estimación inyectados en el prompt: la petición del cliente y la estimación de cada uno                                                                                                                                                                                                                 |
+
+Las métricas se actualizan en cuanto termina el _streaming_. Si la última llamada falla o se interrumpe, el panel lo indica y sigue mostrando las de la estimación anterior. En la primera llamada se escriben en caché unos 6.700 tokens del prompt, y en las siguientes (durante 5 minutos) se leen de caché al 10 % del precio: se ve en el desglose de entrada. El coste de las llamadas fallidas no aparece en el panel, pero sí en los logs (`estimation_incomplete`).
+
 ## Docker
 
 Alternativa a `uv`: solo necesitas Docker (por ejemplo, Docker Desktop) y no hace falta tener Python instalado.
@@ -488,7 +499,7 @@ Se ha estimado `tienda-vinos.json` dos veces: con los 7 ejemplos en el prompt, c
 ## Tests y CI
 
 ```bash
-uv run pytest            # 362 tests, unos 7 segundos
+uv run pytest            # 371 tests, unos 8 segundos
 uv run ruff check .      # linter
 uv run ruff format .     # formatea el código (en CI se comprueba con --check)
 ```
@@ -497,23 +508,23 @@ ruff usa la configuración del curso (`line-length = 100`, `target-version = "py
 
 Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: cada test se ejecuta en una carpeta temporal y sin variables de configuración. Los clientes de Anthropic y OpenAI se sustituyen por versiones falsas que registran las llamadas.
 
-| Módulo                          | Qué comprueba                                                                                                                                         |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tests/test_structure.py`       | La estructura del curso, las dependencias, que `.env` esté en `.gitignore` y que `.env.example` no tenga valores                                      |
-| `tests/test_config.py`          | Carga desde `.env` y desde el entorno, valores por defecto, validaciones y que las claves no se muestren                                              |
-| `tests/test_model_catalog.py`   | Catálogo de modelos: proveedor, precios, opciones de petición y modelo por defecto de cada proveedor                                                  |
-| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos                                                                                            |
-| `tests/test_llm_service.py`     | Prompt (con y sin ejemplos), peticiones a cada proveedor y modelo, caché, tokens, coste, opciones y errores                                           |
-| `tests/test_evaluation.py`      | Evaluación automática: cada regla, con salidas reales y casos sintéticos                                                                              |
-| `tests/test_estimations.py`     | Validación de la petición, opciones, respuesta y códigos de error HTTP del endpoint                                                                   |
-| `tests/test_app.py`             | Swagger, router montado, `/health` (ok y degraded), redirección de `/` y arranque                                                                     |
-| `tests/test_logging.py`         | Logs estructurados: JSON o consola, niveles, `X-Request-ID`, eventos, errores inesperados y que no se registren secretos                              |
-| `tests/test_cors.py`            | CORS: formato de `CORS_ALLOWED_ORIGINS`, cabeceras, desactivado por defecto y configuración no válida                                                 |
-| `tests/test_docker.py`          | `Dockerfile`, `docker-compose.yml` y `.dockerignore` (sin construir la imagen)                                                                        |
-| `tests/test_transcripciones.py` | Que los ficheros de `transcripciones/` sean peticiones válidas                                                                                        |
-| `tests/test_streamlit_app.py`   | La interfaz de chat: historial, una llamada por mensaje con el prompt CAG, streaming, interrupción, validación, errores y que no se muestren secretos |
-| `tests/test_live_check.py`      | El script de comprobación de la prueba en vivo de CI, con respuestas y logs sintéticos                                                                |
-| `tests/test_ci_workflow.py`     | Que las actions del workflow estén fijadas a un commit, con su versión como comentario                                                                |
+| Módulo                          | Qué comprueba                                                                                                                                                        |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tests/test_structure.py`       | La estructura del curso, las dependencias, que `.env` esté en `.gitignore` y que `.env.example` no tenga valores                                                     |
+| `tests/test_config.py`          | Carga desde `.env` y desde el entorno, valores por defecto, validaciones y que las claves no se muestren                                                             |
+| `tests/test_model_catalog.py`   | Catálogo de modelos: proveedor, precios, opciones de petición y modelo por defecto de cada proveedor                                                                 |
+| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos                                                                                                           |
+| `tests/test_llm_service.py`     | Prompt (con y sin ejemplos), peticiones a cada proveedor y modelo, caché, tokens, coste, opciones y errores                                                          |
+| `tests/test_evaluation.py`      | Evaluación automática: cada regla, con salidas reales y casos sintéticos                                                                                             |
+| `tests/test_estimations.py`     | Validación de la petición, opciones, respuesta y códigos de error HTTP del endpoint                                                                                  |
+| `tests/test_app.py`             | Swagger, router montado, `/health` (ok y degraded), redirección de `/` y arranque                                                                                    |
+| `tests/test_logging.py`         | Logs estructurados: JSON o consola, niveles, `X-Request-ID`, eventos, errores inesperados y que no se registren secretos                                             |
+| `tests/test_cors.py`            | CORS: formato de `CORS_ALLOWED_ORIGINS`, cabeceras, desactivado por defecto y configuración no válida                                                                |
+| `tests/test_docker.py`          | `Dockerfile`, `docker-compose.yml` y `.dockerignore` (sin construir la imagen)                                                                                       |
+| `tests/test_transcripciones.py` | Que los ficheros de `transcripciones/` sean peticiones válidas                                                                                                       |
+| `tests/test_streamlit_app.py`   | La interfaz de chat: historial, una llamada por mensaje con el prompt CAG, streaming, interrupción, panel lateral, validación, errores y que no se muestren secretos |
+| `tests/test_live_check.py`      | El script de comprobación de la prueba en vivo de CI, con respuestas y logs sintéticos                                                                               |
+| `tests/test_ci_workflow.py`     | Que las actions del workflow estén fijadas a un commit, con su versión como comentario                                                                               |
 
 **Pipeline** (`.github/workflows/ci.yml`, GitHub Actions). Se ejecuta en cada push y pull request:
 
@@ -579,5 +590,5 @@ El código se desarrolla con [OpenSpec](https://github.com/Fission-AI/OpenSpec):
 | -------- | ----------------------------------------------------------------- | --------- |
 | Nivel 1  | Chat básico con Streamlit (`streamlit_app.py`)                    | Hecho     |
 | Nivel 2  | Respuesta en streaming                                            | Hecho     |
-| Nivel 3  | Panel lateral con el contexto CAG y métricas de la última llamada | Pendiente |
+| Nivel 3  | Panel lateral con el contexto CAG y métricas de la última llamada | Hecho     |
 | Extra    | Opciones en la interfaz e informe HTML para comparar estimaciones | Pendiente |

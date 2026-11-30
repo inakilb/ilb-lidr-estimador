@@ -1,5 +1,6 @@
 """Streamlit chat UI (spec: streamlit-chat), run offline with AppTest and fake LLM clients."""
 
+import json
 import logging
 
 import anthropic
@@ -8,6 +9,7 @@ import streamlit
 from streamlit.runtime.scriptrunner_utils.exceptions import StopException
 from streamlit.testing.v1 import AppTest
 
+from app.context.examples import ESTIMATION_EXAMPLES
 from app.schemas.estimation import MAX_TRANSCRIPTION_CHARS
 from app.services import llm_service
 from helpers import (
@@ -303,3 +305,133 @@ def test_source_contains_no_key():
     source = APP_FILE.read_text()
     assert "sk-ant-" not in source and "sk-proj-" not in source
     assert "api_key=" not in source.replace(" ", "")
+
+
+# --------------------------------------------------------------------------- sidebar
+
+
+def sidebar_text(at: AppTest) -> str:
+    sb = at.sidebar
+    parts = [e.value for e in (*sb.markdown, *sb.caption, *sb.subheader, *sb.warning, *sb.info)]
+    parts += [c.value for c in sb.code]
+    parts += [f"{m.label}={m.value}" for m in sb.metric]
+    parts += [x.label for x in sb.expander]
+    return "\n".join(str(p) for p in parts)
+
+
+def metric_values(at: AppTest) -> dict[str, str]:
+    return {m.label: m.value for m in at.sidebar.metric}
+
+
+def test_sidebar_on_first_load(configured):
+    at = run_app()
+    text = sidebar_text(at)
+    assert "anthropic" in text and "claude-haiku-4-5" in text
+    (code,) = at.sidebar.code
+    assert code.value == llm_service.build_system_prompt()
+    examples = [x for x in at.sidebar.expander if not x.label.startswith("Ver el prompt")]
+    assert len(examples) == len(ESTIMATION_EXAMPLES)
+    assert f"Contexto CAG ({len(ESTIMATION_EXAMPLES)} ejemplos)" in text
+    (info,) = at.sidebar.info
+    assert "Todavía no hay ninguna estimación" in info.value
+    assert not at.sidebar.metric
+
+
+def test_examples_shown_in_full(configured):
+    at = run_app()
+    examples = [x for x in at.sidebar.expander if not x.label.startswith("Ver el prompt")]
+    for expander, example in zip(examples, ESTIMATION_EXAMPLES, strict=True):
+        assert expander.caption[0].value == example["meeting_summary"]
+        assert expander.markdown[0].value == example["estimation"]
+
+
+def test_metrics_after_an_estimation(configured, fake_anthropic):
+    final = anthropic_response(
+        ESTIMATION_1, input_tokens=111, output_tokens=850, cache_read=6736, cache_write=0
+    )
+    fake_anthropic(streamed(ESTIMATION_1, final=final))
+    at = submit(run_app(), TRANSCRIPTION_1)  # metrics shown in the run that streamed it
+
+    values = metric_values(at)
+    assert values["Tokens de entrada"] == "6.847"
+    assert values["Tokens de salida"] == "850"
+    cost = llm_service.estimate_cost_usd(
+        "claude-haiku-4-5",
+        input_tokens=111,
+        output_tokens=850,
+        cache_read_input_tokens=6736,
+        cache_creation_input_tokens=0,
+    )
+    assert values["Coste"] == f"{cost:.4f} $".replace(".", ",")
+    text = sidebar_text(at)
+    assert "111 sin caché · 6.736 de caché · 0 escritos en caché" in text
+    assert "Evaluación:" in text
+    assert not at.sidebar.info
+
+
+def test_response_time_in_seconds(configured, fake_anthropic):
+    fake_anthropic(streamed(ESTIMATION_1))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    (reply,) = [t["reply"] for t in at.session_state["turns"]]
+    seconds = reply["metrics"]["llm_duration_ms"] / 1000
+    expected = f"{seconds:.1f} s".replace(".", ",")
+    assert metric_values(at)["Tiempo de respuesta"] == expected
+
+
+def test_latest_estimation_wins(configured, fake_anthropic):
+    client = fake_anthropic(
+        streamed(ESTIMATION_1, final=anthropic_response(ESTIMATION_1, output_tokens=111))
+    )
+    at = submit(run_app(), TRANSCRIPTION_1)
+    client.result = streamed(
+        ESTIMATION_2, final=anthropic_response(ESTIMATION_2, output_tokens=2222)
+    )
+    at = submit(at, TRANSCRIPTION_2)
+    assert metric_values(at)["Tokens de salida"] == "2.222"
+
+
+def test_latest_turn_failed_keeps_previous_metrics(configured, fake_anthropic):
+    client = fake_anthropic(
+        streamed(ESTIMATION_1, final=anthropic_response(ESTIMATION_1, output_tokens=777))
+    )
+    at = submit(run_app(), TRANSCRIPTION_1)
+    client.result = status_error(anthropic.APIStatusError, 529)
+    at = submit(at, TRANSCRIPTION_2)
+    assert "no produjo una estimación" in sidebar_text(at)
+    assert metric_values(at)["Tokens de salida"] == "777"
+
+
+def test_sidebar_with_invalid_configuration(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")  # no OPENAI_API_KEY
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_ANTHROPIC_KEY)
+    at = run_app()
+    (warning,) = at.sidebar.warning
+    assert "OPENAI_API_KEY" in warning.value
+    assert at.sidebar.code[0].value == llm_service.build_system_prompt()
+    assert len(at.sidebar.expander) == len(ESTIMATION_EXAMPLES) + 1
+    assert FAKE_ANTHROPIC_KEY not in sidebar_text(at)
+
+
+def test_stored_metrics_summary(configured, fake_anthropic):
+    fake_anthropic(streamed(ESTIMATION_1))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    (turn,) = at.session_state["turns"]
+    metrics = turn["reply"]["metrics"]
+    assert set(metrics) == {
+        "provider",
+        "model",
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "output_tokens",
+        "estimated_cost_usd",
+        "llm_duration_ms",
+        "first_token_ms",
+        "use_examples",
+        "score",
+        "failed_checks",
+    }
+    dumped = json.dumps(metrics)  # serialisable for the reports (change 4)
+    assert TRANSCRIPTION_1 not in dumped and ESTIMATION_1 not in dumped
+    assert FAKE_ANTHROPIC_KEY not in dumped
+    assert FAKE_ANTHROPIC_KEY not in sidebar_text(at)
