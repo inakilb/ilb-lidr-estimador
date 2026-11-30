@@ -2,7 +2,7 @@
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 
 import httpx2
 from pydantic import SecretStr
@@ -87,9 +87,13 @@ def openai_response(
 
 
 class FakeLLMClient:
-    """Records `create(**kwargs)` calls; returns `result` or raises it if it is an exception.
+    """Records `create(**kwargs)` and `stream(**kwargs)` calls; returns `result` or raises it if
+    it is an exception.
 
-    Exposes both `client.messages.create` (Anthropic) and `client.chat.completions.create` (OpenAI).
+    Exposes `client.messages.create` / `client.messages.stream` (Anthropic) and
+    `client.chat.completions.create` (OpenAI). For streaming, `result` is a fake stream:
+    `FakeAnthropicStream` (returned by `stream()`) or `FakeOpenAIStream` (returned by
+    `create(stream=True, ...)`).
     """
 
     def __init__(self, result: Any):
@@ -104,6 +108,118 @@ class FakeLLMClient:
         if isinstance(self.result, BaseException):
             raise self.result
         return self.result
+
+    def stream(self, **kwargs: Any) -> Any:
+        return self.create(**kwargs)
+
+
+# --------------------------------------------------------------------------- fake streams
+
+
+class FakeAnthropicStream:
+    """Stands in for the SDK's `MessageStream` (and its manager): a context manager with
+    `text_stream`, `get_final_message()`, `current_message_snapshot`, `request_id`, `close()`.
+
+    `error` is raised by `text_stream` after `error_after` deltas. `closed` records whether
+    the stream was closed (by `close()` or by leaving the `with` block).
+    """
+
+    def __init__(
+        self,
+        deltas: list[str],
+        final: Any = None,
+        *,
+        error: BaseException | None = None,
+        error_after: int = 0,
+    ):
+        self.deltas = deltas
+        self.final = final if final is not None else anthropic_response("".join(deltas))
+        self.error = error
+        self.error_after = error_after
+        self.request_id = "req_stream"
+        self.started = False  # message_start received: input usage known
+        self.closed = False
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.closed = True
+
+    def close(self) -> None:
+        self.closed = True
+
+    @property
+    def text_stream(self):
+        self.started = True
+        for i, delta in enumerate(self.deltas):
+            if self.error is not None and i == self.error_after:
+                raise self.error
+            yield delta
+        if self.error is not None and self.error_after >= len(self.deltas):
+            raise self.error
+
+    @property
+    def current_message_snapshot(self) -> Any:
+        assert self.started  # like the SDK: no snapshot before the first event
+        return SimpleNamespace(model=self.final.model, usage=self.final.usage)
+
+    def get_final_message(self) -> Any:
+        return self.final
+
+
+def openai_chunks(
+    deltas: list[str],
+    *,
+    finish_reason: str | None = "stop",
+    usage: Any = "default",
+    refusal: list[str] | None = None,
+) -> list[SimpleNamespace]:
+    """The chunk sequence of an OpenAI stream with `include_usage`: content (and refusal)
+    deltas, a chunk with the finish reason, then a usage chunk with `choices == []`.
+    `usage=None` leaves the usage chunk out."""
+
+    def chunk(choices: list, chunk_usage: Any = None) -> SimpleNamespace:
+        return SimpleNamespace(
+            id="chatcmpl_stream", model="gpt-snapshot", choices=choices, usage=chunk_usage
+        )
+
+    def choice(content=None, refusal_part=None, finish=None) -> SimpleNamespace:
+        delta = SimpleNamespace(content=content, refusal=refusal_part)
+        return SimpleNamespace(delta=delta, finish_reason=finish)
+
+    chunks = [chunk([choice(content=d)]) for d in deltas]
+    chunks += [chunk([choice(refusal_part=r)]) for r in refusal or []]
+    chunks.append(chunk([choice(finish=finish_reason)]))
+    if usage == "default":
+        usage = openai_response().usage
+    if usage is not None:
+        chunks.append(chunk([], usage))
+    return chunks
+
+
+class FakeOpenAIStream:
+    """Stands in for the SDK's `Stream[ChatCompletionChunk]`: iterable, with `close()`.
+
+    `error` is raised after `error_after` chunks; `closed` records `close()`.
+    """
+
+    def __init__(
+        self, chunks: list[Any], *, error: BaseException | None = None, error_after: int = 0
+    ):
+        self.chunks = chunks
+        self.error = error
+        self.error_after = error_after
+        self.closed = False
+
+    def __iter__(self):
+        for i, item in enumerate(self.chunks):
+            if self.error is not None and i == self.error_after:
+                raise self.error
+            yield item
+
+    def close(self) -> None:
+        self.closed = True
 
 
 # --------------------------------------------------------------------------- log events

@@ -2,13 +2,14 @@
 
 Run from the repository root with `uv run streamlit run streamlit_app.py`.
 
-Each message is one transcription and gets one independent estimation, made in process by
-`app.services.llm_service.generate_estimation()`, with the same system prompt (role +
-`ESTIMATION_EXAMPLES`) as `POST /api/v1/estimate`. Earlier turns are never sent to the LLM:
+Each message is one transcription and gets one independent estimation, streamed in process
+by `app.services.llm_service.stream_estimation()`, with the same system prompt (role +
+`ESTIMATION_EXAMPLES`) and request as `POST /api/v1/estimate`. Earlier turns are never sent to the LLM:
 `st.session_state` only keeps the conversation on screen. Keys come from `.env` through
 `app.config.get_settings()`, as for the API.
 """
 
+from collections.abc import Iterator
 from typing import Any
 
 import streamlit as st
@@ -22,12 +23,13 @@ from app.schemas.estimation import (
     EstimationRequest,
 )
 from app.services.llm_service import (
+    EstimationStream,
     IncompleteEstimationError,
     LLMServiceError,
     LLMUpstreamError,
     UnsupportedModelError,
     UnsupportedProviderError,
-    generate_estimation,
+    stream_estimation,
 )
 
 log = get_logger("app.streamlit_app")
@@ -39,11 +41,18 @@ DESCRIPTION = (
     "Cada mensaje es una estimación independiente: el modelo no ve los mensajes anteriores."
 )
 INPUT_PLACEHOLDER = "Pega aquí la transcripción de la reunión…"
-SPINNER_TEXT = "Generando la estimación…"
+PARTIAL_DISCARDED = "Se ha descartado la estimación parcial."
+INTERRUPTED = (
+    "Estimación interrumpida: se envió otro mensaje (o se recargó la página) antes de que "
+    "terminara. Vuelve a enviar la transcripción si la necesitas."
+)
 
-# A conversation message: {"role": "user" | "assistant", "kind": ..., "content": str}.
-# kind: "transcription" (user), "estimation", "invalid" or "error" (assistant).
+# An assistant reply: {"role": "assistant", "kind": ..., "content": str},
+# kind: "estimation", "invalid" (warning) or "error".
 Message = dict[str, Any]
+# A conversation turn: {"transcription": str, "reply": Message | None}. `reply` stays None
+# while the turn is being answered, and is set by the run that answers it, whenever it ends.
+Turn = dict[str, Any]
 
 
 # --------------------------------------------------------------------------- logic
@@ -103,22 +112,46 @@ def _load_settings() -> Settings:
     return settings
 
 
-def estimate(text: str) -> Message:
-    """Estimate one transcription; return the assistant message (estimation or error)."""
+def stream_reply(text: str) -> Message:
+    """Stream the estimation of one transcription into the current assistant message.
+
+    Returns the message to store: the final estimation, or the error (partial text, if any,
+    is discarded). The stream is always closed when this returns or is interrupted (a new
+    message makes Streamlit stop the run), so an abandoned estimation stops at once and is
+    logged as cancelled by the service.
+    """
     try:
         settings = _load_settings()
     except ValidationError as e:
         log.warning("ui_estimation_failed", error_type="InvalidConfiguration")
-        return _assistant(
-            "error", f"Configuración no válida (revisa `.env`): {describe_config_error(e)}"
-        )
+        message = f"Configuración no válida (revisa `.env`): {describe_config_error(e)}"
+        st.error(message)
+        return _assistant("error", message)
+
+    shown: list[str] = []
+
+    def deltas(stream: EstimationStream) -> Iterator[str]:
+        for delta in stream:
+            shown.append(delta)
+            yield delta
+
+    stream: EstimationStream | None = None
     try:
-        result = generate_estimation(text, settings)
+        stream = stream_estimation(text, settings)
+        st.write_stream(deltas(stream))
     except LLMServiceError as e:
         # The service has already logged the details of the call.
-        log.warning("ui_estimation_failed", error_type=type(e).__name__)
-        return _assistant("error", _error_message(e))
-    return _assistant("estimation", result.estimation)
+        log.warning("ui_estimation_failed", error_type=type(e).__name__, partial=bool(shown))
+        message = _error_message(e)
+        if shown:
+            message = f"{message}\n\n{PARTIAL_DISCARDED}"
+        st.error(message)
+        return _assistant("error", message)
+    finally:
+        if stream is not None:
+            stream.close()
+    assert stream.result is not None  # the iteration ended normally
+    return _assistant("estimation", stream.result.estimation)
 
 
 def _assistant(kind: str, content: str) -> Message:
@@ -128,8 +161,8 @@ def _assistant(kind: str, content: str) -> Message:
 # --------------------------------------------------------------------------- page
 
 
-def _render(message: Message) -> None:
-    with st.chat_message(message["role"]):
+def _render_reply(message: Message) -> None:
+    with st.chat_message("assistant"):
         if message["kind"] == "error":
             st.error(message["content"])
         elif message["kind"] == "invalid":
@@ -138,32 +171,48 @@ def _render(message: Message) -> None:
             st.markdown(message["content"])
 
 
+def _render_turn(turn: Turn) -> None:
+    """Redraw a past turn. A turn with no reply was interrupted: with Streamlit's fast reruns,
+    a new message stops the old run, which only stops at its next Streamlit call, in its own
+    thread, while this new run is already drawing the history. So the note is shown here
+    rather than left to the old run (which still records a reply when it stops)."""
+    with st.chat_message("user"):
+        st.markdown(turn["transcription"])
+    _render_reply(turn["reply"] or _assistant("invalid", INTERRUPTED))
+
+
 def main() -> None:
     st.set_page_config(page_title=TITLE, page_icon="🧮")
     st.title(TITLE)
     st.caption(DESCRIPTION)
 
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
-    for message in st.session_state.messages:
-        _render(message)
+    if "turns" not in st.session_state:
+        st.session_state.turns = []
+    for turn in st.session_state.turns:
+        _render_turn(turn)
 
     text = st.chat_input(INPUT_PLACEHOLDER)
     if not text:
         return
 
-    user_message: Message = {"role": "user", "kind": "transcription", "content": text}
-    st.session_state.messages.append(user_message)
-    _render(user_message)
+    turn: Turn = {"transcription": text, "reply": None}
+    st.session_state.turns.append(turn)
+    with st.chat_message("user"):
+        st.markdown(text)
 
     problem = validate_transcription(text)
     if problem is not None:
-        reply = _assistant("invalid", problem)
-    else:
-        with st.spinner(SPINNER_TEXT):
-            reply = estimate(text)
-    st.session_state.messages.append(reply)
-    _render(reply)
+        turn["reply"] = _assistant("invalid", problem)
+        _render_reply(turn["reply"])
+        return
+
+    reply = None
+    try:
+        with st.chat_message("assistant"):
+            reply = stream_reply(text)
+    finally:
+        # Interrupted (Streamlit raises inside st.write_stream): record the note on this turn.
+        turn["reply"] = reply or _assistant("invalid", INTERRUPTED)
 
 
 main()

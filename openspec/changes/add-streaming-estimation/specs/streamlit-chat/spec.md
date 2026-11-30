@@ -19,7 +19,12 @@ Each message the user submits SHALL be treated as one meeting transcription and 
 #### Scenario: Interrupted by a new message
 
 - **WHEN** the script run is interrupted while the answer is streaming
-- **THEN** the stream is closed before the run ends and `estimation_cancelled` is logged
+- **THEN** the stream is closed before the run ends, `estimation_cancelled` is logged, and the conversation stores a note in place of the reply, saying that the estimation was interrupted
+
+#### Scenario: New run drawn before the old one stops
+
+- **WHEN** a new run draws the conversation while an earlier turn still has no reply (the stopped run, in its own thread, has not recorded anything yet)
+- **THEN** that earlier turn is shown with the interruption note, in its place in the conversation, followed by the new transcription
 
 #### Scenario: Second transcription is independent
 

@@ -56,11 +56,11 @@ app/
   schemas/__init__.py
   schemas/estimation.py   Pydantic request {transcription, >= 50 chars after trimming} / response {estimation, model, provider, ...} (extra, as in session_2)
   services/__init__.py
-  services/llm_service.py builds messages, calls the LLM, returns the estimation (with its evaluation)
+  services/llm_service.py builds messages, calls the LLM, returns the estimation (with its evaluation): generate_estimation() (API) and stream_estimation() (EstimationStream: text deltas, then .result; chat)
   services/evaluation.py  evaluate_estimation(): rule checks on the Spanish output (sections, table, row costs, even hours, subtotal, contingency, total, VAT, duration, number format), score + issues, no LLM call (extra, adapted from session_2_live)
   context/__init__.py
   context/examples.py     ESTIMATION_EXAMPLES: list of {meeting_summary, estimation} (>= 2, fictitious)
-streamlit_app.py          Streamlit chat UI (session 3): one transcription per message -> generate_estimation(), history in st.session_state, keys from .env via get_settings()
+streamlit_app.py          Streamlit chat UI (session 3): one transcription per message -> stream_estimation() rendered with st.write_stream (stream closed in a finally; partial text discarded on error), history in st.session_state.turns ({transcription, reply}; a past turn with no reply is drawn as interrupted, since fast reruns start the new run before the old one stops), keys from .env via get_settings()
 .streamlit/config.toml    headless, no usage stats, no error details on the page (tracked, no secrets; secrets.toml gitignored and unused)
 transcripciones/          sample request bodies {"transcription": ...} for curl -d @file (extra, not in the course layout)
 tests/                    pytest suite, one module per main spec (extra)
@@ -77,7 +77,7 @@ pyproject.toml
 README.md
 ```
 
-Request flow: router → `llm_service` → messages `[system]` (expert software estimator role + every `ESTIMATION_EXAMPLES` entry) and `[user]` (the transcription) → LLM → `[assistant]` estimation → JSON response; the service attaches `evaluate_estimation(estimation)` to every result, returned as `validation` in the response. Optional request fields: `use_examples` (prompt without the CAG examples, a second deterministic prompt variant, not cached), `evaluate` (skip the evaluation, `validation` null) and `model` (per-request override, catalog model of the configured provider only, else 422 `UnsupportedModelError`); the service handles them, the router passes them through. Future options from session_2_live (num_examples, max_tokens, thinking_budget, preprocessing, example_format) are not implemented yet.
+Request flow: router → `llm_service` → messages `[system]` (expert software estimator role + every `ESTIMATION_EXAMPLES` entry) and `[user]` (the transcription) → LLM → `[assistant]` estimation → JSON response; the service attaches `evaluate_estimation(estimation)` to every result, returned as `validation` in the response. Optional request fields: `use_examples` (prompt without the CAG examples, a second deterministic prompt variant, not cached), `evaluate` (skip the evaluation, `validation` null) and `model` (per-request override, catalog model of the configured provider only, else 422 `UnsupportedModelError`); the service handles them, the router passes them through. Streaming: `stream_estimation()` takes the same arguments and sends the same request (shared `_<provider>_request()` builders; Anthropic `messages.stream()`, OpenAI `stream=True` + `include_usage`), does its checks eagerly, and builds the same `EstimationResult` (plus `llm_duration_ms`, `first_token_ms`); `PROVIDERS` maps each name to `Provider(generate, stream)`. A stream closed early logs `estimation_cancelled` with only the known usage (Anthropic input side and `cost_usd_known`, a lower bound; OpenAI nulls), never estimates. Future options from session_2_live (num_examples, max_tokens, thinking_budget, preprocessing, example_format) are not implemented yet.
 
 - Providers: **Anthropic (`claude-haiku-4-5`) is the default and the first one implemented**, because the user only has an Anthropic API key for now. `claude-haiku-5-5` is supported as an opt-in alternative (`LLM_MODEL=claude-haiku-5-5`): it is cheaper, has thinking on by default, and the service sends it `effort: low`. OpenAI (`gpt-4o-mini`, `LLM_PROVIDER=openai`) is implemented and verified live. `gpt-4o-mini` is deprecated by OpenAI but stays the default as the course model; `gpt-6-luna` is supported as an opt-in alternative (`LLM_MODEL=gpt-6-luna`, sent with `reasoning_effort: low`). Every model (provider, prices, request options) and each provider's default model and name pattern live in `app/model_catalog.py`: adding a model means adding one entry there. An `LLM_MODEL` from the other provider is rejected at startup. Providers are registered in `PROVIDERS` in `app/services/llm_service.py`; Gemini may be added later the same way.
 - Secrets: API keys only come from `.env` via `config.py`, never in code.
@@ -108,8 +108,8 @@ Request flow: router → `llm_service` → messages `[system]` (expert software 
 
 ### Session 3 (Streamlit chat, one OpenSpec change each, in this order)
 
-1. **`add-streamlit-chat`** (level 1): chat with `st.chat_message` / `st.chat_input`; each message is one independent estimation (earlier turns are never sent to the LLM); same CAG system prompt; input validated with `EstimationRequest`; errors with `st.error`, no tracebacks.
-2. **`add-streaming-estimation`** (level 2): `stream_estimation()` generator in `llm_service` for both providers, `st.write_stream`.
+1. **`add-streamlit-chat`** (level 1, done): chat with `st.chat_message` / `st.chat_input`; each message is one independent estimation (earlier turns are never sent to the LLM); same CAG system prompt; input validated with `EstimationRequest`; errors with `st.error`, no tracebacks.
+2. **`add-streaming-estimation`** (level 2, done): `stream_estimation()` generator in `llm_service` for both providers, `st.write_stream`.
 3. **`add-cag-sidebar`** (level 3): sidebar with the system prompt, the examples and the last call's metrics (model, tokens, response time, cost, score).
 4. **`add-estimation-report`** (extra): request options in the sidebar and downloadable HTML reports (per estimation, and a session comparison including the transcription); browser download only, nothing stored server-side.
 

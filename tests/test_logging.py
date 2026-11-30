@@ -20,10 +20,13 @@ from app.main import app
 from app.services import llm_service as svc
 from helpers import (
     FAKE_ANTHROPIC_KEY,
+    FakeAnthropicStream,
+    FakeOpenAIStream,
     anthropic_response,
     events,
     make_openai_settings,
     make_settings,
+    openai_chunks,
     openai_response,
     status_error,
 )
@@ -38,6 +41,7 @@ GENERATED_KEYS = {
     "provider_request_id",
     "stop_reason",
     "use_examples",
+    "streamed",
     "transcription_chars",
     "input_tokens",
     "output_tokens",
@@ -45,6 +49,23 @@ GENERATED_KEYS = {
     "cache_creation_input_tokens",
     "cost_usd",
     "llm_duration_ms",
+    "first_token_ms",
+}
+CANCELLED_KEYS = {
+    "provider",
+    "model",
+    "model_snapshot",
+    "provider_request_id",
+    "use_examples",
+    "transcription_chars",
+    "output_chars",
+    "first_token_ms",
+    "llm_duration_ms",
+    "input_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "output_tokens",
+    "cost_usd_known",
 }
 
 
@@ -379,6 +400,99 @@ def test_app_started_and_stopped(monkeypatch, caplog):
     assert {"version", "environment", "provider", "model", "log_level"} <= started.keys()
     assert started["provider"] == "anthropic"
     assert len(events(caplog, "app_stopped")) == 1
+
+
+# --------------------------------------------------------------------------- streamed calls
+
+DELTAS = ["## Estimación", ": Tienda", " online\n\n### Desglose de tareas\n..."]
+
+
+def test_generated_event_marks_non_streamed_calls(fake_anthropic, caplog):
+    fake_anthropic()
+    with caplog.at_level(logging.INFO, logger="app"):
+        svc.generate_estimation(TRANSCRIPTION, make_settings())
+    [generated] = events(caplog, "estimation_generated")
+    assert generated["streamed"] is False and generated["first_token_ms"] is None
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_generated_event_of_a_streamed_call(fake_anthropic, fake_openai, caplog, provider):
+    if provider == "anthropic":
+        fake_anthropic(FakeAnthropicStream(DELTAS))
+        settings = make_settings()
+    else:
+        fake_openai(FakeOpenAIStream(openai_chunks(DELTAS)))
+        settings = make_openai_settings()
+    with caplog.at_level(logging.DEBUG, logger="app"):
+        list(svc.stream_estimation(TRANSCRIPTION, settings))
+    [started] = events(caplog, "llm_request_started")
+    assert started["streamed"] is True
+    [generated] = events(caplog, "estimation_generated")
+    assert GENERATED_KEYS <= generated.keys()
+    assert generated["streamed"] is True
+    assert 0 <= generated["first_token_ms"] <= generated["llm_duration_ms"]
+    assert generated["provider_request_id"] in {"req_stream", "chatcmpl_stream"}
+
+
+def test_cancelled_anthropic_stream_logs_known_usage(fake_anthropic, caplog):
+    final = anthropic_response("".join(DELTAS), input_tokens=300, cache_read=6400, cache_write=0)
+    fake_anthropic(FakeAnthropicStream(DELTAS, final))
+    with caplog.at_level(logging.INFO, logger="app"):
+        stream = svc.stream_estimation(TRANSCRIPTION, make_settings())
+        next(stream)
+        stream.close()
+    [cancelled] = events(caplog, "estimation_cancelled")
+    assert CANCELLED_KEYS <= cancelled.keys() and cancelled["level"] == "warning"
+    assert (cancelled["provider_request_id"], cancelled["model_snapshot"]) == (
+        "req_stream",
+        "snapshot",
+    )
+    assert cancelled["input_tokens"] == 300 and cancelled["cache_read_input_tokens"] == 6400
+    assert cancelled["output_tokens"] is None
+    input_cost = svc.estimate_cost_usd(
+        "claude-haiku-4-5",
+        input_tokens=300,
+        output_tokens=0,
+        cache_read_input_tokens=6400,
+        cache_creation_input_tokens=0,
+    )
+    assert cancelled["cost_usd_known"] == input_cost > 0
+    assert cancelled["output_chars"] == len(DELTAS[0]) and cancelled["first_token_ms"] >= 0
+    assert not events(caplog, "estimation_generated")
+
+
+def test_cancelled_openai_stream_logs_no_usage(fake_openai, caplog):
+    fake_openai(FakeOpenAIStream(openai_chunks(DELTAS)))
+    with caplog.at_level(logging.INFO, logger="app"):
+        stream = svc.stream_estimation(TRANSCRIPTION, make_openai_settings())
+        next(stream)
+        stream.close()
+    [cancelled] = events(caplog, "estimation_cancelled")
+    assert CANCELLED_KEYS <= cancelled.keys()
+    for field in (
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "output_tokens",
+        "cost_usd_known",
+    ):
+        assert cancelled[field] is None, field
+    assert cancelled["provider_request_id"] == "chatcmpl_stream"
+
+
+def test_no_key_or_transcription_in_streamed_call_logs(fake_anthropic):
+    buffer = io.StringIO()
+    configure_logging("production", "DEBUG", stream=buffer)
+    fake_anthropic(FakeAnthropicStream(DELTAS))
+    list(svc.stream_estimation(TRANSCRIPTION, make_settings()))
+    fake_anthropic(FakeAnthropicStream(DELTAS))
+    stream = svc.stream_estimation(TRANSCRIPTION, make_settings())
+    next(stream)
+    stream.close()
+    output = buffer.getvalue()
+    assert "estimation_generated" in output and "estimation_cancelled" in output
+    assert FAKE_ANTHROPIC_KEY not in output
+    assert "Zorzal-7781" not in output and TRANSCRIPTION not in output
 
 
 # --------------------------------------------------------------------------- secrecy

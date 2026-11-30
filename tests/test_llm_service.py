@@ -1,8 +1,10 @@
 """LLM service: prompt, requests per provider/model, caching, usage, cost, errors (spec: llm-estimation-service)."""
 
+import re
 from types import SimpleNamespace
 
 import anthropic
+import httpx2
 import openai
 import pytest
 
@@ -12,11 +14,14 @@ from helpers import (
     FAKE_ANTHROPIC_KEY,
     FAKE_OPENAI_KEY,
     REPO_ROOT,
+    FakeAnthropicStream,
+    FakeOpenAIStream,
     anthropic_response,
     connection_error,
     events,
     make_openai_settings,
     make_settings,
+    openai_chunks,
     openai_response,
     status_error,
     timeout_error,
@@ -448,3 +453,241 @@ def test_evaluate_false_skips_the_evaluation(fake_anthropic, monkeypatch):
     fake_anthropic()
     result = svc.generate_estimation(TRANSCRIPTION, make_settings(), evaluate=False)
     assert result.evaluation is None
+
+
+# --------------------------------------------------------------------------- streaming
+
+DELTAS = ["## Estimación", ": Web", " corporativa\n\n### Desglose de tareas\n..."]
+
+
+def _drain(stream: svc.EstimationStream) -> list[str]:
+    return list(stream)
+
+
+def _drain_until(stream: svc.EstimationStream, error: type[Exception]):
+    """Iterate until `error` is raised; return the deltas received before it and the error."""
+    deltas: list[str] = []
+    with pytest.raises(error) as info:
+        for delta in stream:
+            deltas.append(delta)  # noqa: PERF402 - the iteration raises partway
+    return deltas, info.value
+
+
+def test_anthropic_stream_yields_deltas_and_result(fake_anthropic):
+    fake = FakeAnthropicStream(DELTAS)
+    fake_anthropic(fake)
+    stream = svc.stream_estimation(TRANSCRIPTION, make_settings())
+    assert stream.result is None
+    assert _drain(stream) == DELTAS
+    result = stream.result
+    assert result.estimation == "".join(DELTAS).strip()
+    assert (result.provider, result.model) == ("anthropic", "claude-haiku-4-5")
+    assert result.cache_read_input_tokens == 6400 and result.estimated_cost_usd > 0
+    assert result.evaluation is not None
+    assert 0 <= result.first_token_ms <= result.llm_duration_ms
+    assert fake.closed
+
+
+def test_openai_stream_yields_deltas_and_normalised_usage(fake_openai):
+    fake = FakeOpenAIStream(openai_chunks(DELTAS))
+    client = fake_openai(fake)
+    stream = svc.stream_estimation(TRANSCRIPTION, make_openai_settings())
+    assert _drain(stream) == DELTAS
+    result = stream.result
+    assert (result.input_tokens, result.cache_read_input_tokens) == (144, 6656)
+    assert result.provider == "openai" and result.first_token_ms is not None
+    assert client.calls[0]["stream"] is True
+    assert client.calls[0]["stream_options"] == {"include_usage": True}
+    assert fake.closed
+
+
+def test_generate_result_has_no_first_token_time(fake_anthropic):
+    fake_anthropic()
+    result = svc.generate_estimation(TRANSCRIPTION, make_settings())
+    assert result.first_token_ms is None and result.llm_duration_ms >= 0
+
+
+@pytest.mark.parametrize("use_examples", [True, False])
+@pytest.mark.parametrize("model", [None, "claude-haiku-5-5"])
+def test_anthropic_stream_sends_the_same_request(fake_anthropic, use_examples, model):
+    client = fake_anthropic()
+    svc.generate_estimation(TRANSCRIPTION, make_settings(), use_examples=use_examples, model=model)
+    client.result = FakeAnthropicStream(DELTAS)
+    _drain(
+        svc.stream_estimation(
+            TRANSCRIPTION, make_settings(), use_examples=use_examples, model=model
+        )
+    )
+    created, streamed = client.calls
+    assert created == streamed
+
+
+@pytest.mark.parametrize("use_examples", [True, False])
+@pytest.mark.parametrize("model", [None, "gpt-6-luna"])
+def test_openai_stream_sends_the_same_request(fake_openai, use_examples, model):
+    client = fake_openai()
+    settings = make_openai_settings()
+    svc.generate_estimation(TRANSCRIPTION, settings, use_examples=use_examples, model=model)
+    client.result = FakeOpenAIStream(openai_chunks(DELTAS))
+    _drain(svc.stream_estimation(TRANSCRIPTION, settings, use_examples=use_examples, model=model))
+    created, streamed = client.calls
+    assert streamed.pop("stream") is True
+    assert streamed.pop("stream_options") == {"include_usage": True}
+    assert created == streamed
+
+
+def test_thinking_is_not_streamed_and_not_in_the_result(fake_anthropic):
+    # text_stream yields text deltas only; the final message may hold thinking blocks.
+    final = anthropic_response(
+        blocks=[
+            SimpleNamespace(type="thinking", thinking="pensando…"),
+            SimpleNamespace(type="text", text="".join(DELTAS)),
+        ]
+    )
+    fake_anthropic(FakeAnthropicStream(DELTAS, final))
+    stream = svc.stream_estimation(TRANSCRIPTION, make_settings(model="claude-haiku-5-5"))
+    assert "pensando" not in "".join(_drain(stream))
+    assert "pensando" not in stream.result.estimation
+
+
+def test_openai_refusal_is_not_streamed(fake_openai):
+    fake_openai(FakeOpenAIStream(openai_chunks([], refusal=["No puedo ", "ayudar."])))
+    stream = svc.stream_estimation(TRANSCRIPTION, make_openai_settings())
+    deltas, _error = _drain_until(stream, svc.IncompleteEstimationError)
+    assert deltas == [] and stream.result is None
+
+
+@pytest.mark.parametrize(
+    ("settings", "kwargs", "error"),
+    [
+        (make_settings(), {"transcription": "   "}, ValueError),
+        (make_settings(), {"model": "gpt-4o-mini"}, svc.UnsupportedModelError),
+    ],
+)
+def test_invalid_stream_call_fails_before_any_request(fake_anthropic, settings, kwargs, error):
+    client = fake_anthropic(FakeAnthropicStream(DELTAS))
+    args = {"transcription": TRANSCRIPTION, **kwargs}
+    with pytest.raises(error):
+        svc.stream_estimation(args.pop("transcription"), settings, **args)
+    assert not client.calls
+
+
+def test_unregistered_provider_fails_before_streaming(fake_anthropic, monkeypatch):
+    client = fake_anthropic(FakeAnthropicStream(DELTAS))
+    monkeypatch.setattr(svc, "PROVIDERS", {"openai": svc.PROVIDERS["openai"]})
+    with pytest.raises(svc.UnsupportedProviderError):
+        svc.stream_estimation(TRANSCRIPTION, make_settings())
+    assert not client.calls
+
+
+def test_stream_sends_nothing_until_iterated(fake_anthropic):
+    client = fake_anthropic(FakeAnthropicStream(DELTAS))
+    stream = svc.stream_estimation(TRANSCRIPTION, make_settings())
+    assert not client.calls
+    stream.close()  # never started: nothing to cancel
+    assert not client.calls
+
+
+@pytest.mark.parametrize(
+    ("fake", "settings"),
+    [
+        (
+            lambda: FakeAnthropicStream(
+                DELTAS, anthropic_response("".join(DELTAS), stop_reason="max_tokens")
+            ),
+            make_settings,
+        ),
+        (
+            lambda: FakeOpenAIStream(openai_chunks(DELTAS, finish_reason="length")),
+            make_openai_settings,
+        ),
+    ],
+    ids=["anthropic", "openai"],
+)
+def test_truncated_stream_yields_everything_then_fails(
+    fake_anthropic, fake_openai, caplog, fake, settings
+):
+    (fake_anthropic if settings is make_settings else fake_openai)(fake())
+    stream = svc.stream_estimation(TRANSCRIPTION, settings())
+    deltas, error = _drain_until(stream, svc.IncompleteEstimationError)
+    assert re.search("truncated", str(error))
+    assert deltas == DELTAS and stream.result is None
+    [incomplete] = events(caplog, "estimation_incomplete")
+    assert incomplete["reason"] == "truncated" and incomplete["cost_usd"] > 0
+    assert incomplete["streamed"] is True
+
+
+def test_empty_stream_is_incomplete(fake_anthropic):
+    fake_anthropic(FakeAnthropicStream([], anthropic_response("")))
+    with pytest.raises(svc.IncompleteEstimationError):
+        _drain(svc.stream_estimation(TRANSCRIPTION, make_settings()))
+
+
+def test_error_when_opening_the_stream(fake_anthropic, caplog):
+    fake_anthropic(status_error(anthropic.RateLimitError, 429))
+    stream = svc.stream_estimation(TRANSCRIPTION, make_settings())
+    with pytest.raises(svc.LLMUpstreamError) as info:
+        _drain(stream)
+    assert info.value.retryable
+    assert len(events(caplog, "llm_request_failed")) == 1
+
+
+@pytest.mark.parametrize("sdk_error", ["api", "transport"])
+def test_anthropic_error_partway(fake_anthropic, caplog, sdk_error):
+    error = (
+        status_error(anthropic.InternalServerError, 529)
+        if sdk_error == "api"
+        else httpx2.RemoteProtocolError("peer closed connection")
+    )
+    fake = FakeAnthropicStream(DELTAS, error=error, error_after=2)
+    fake_anthropic(fake)
+    stream = svc.stream_estimation(TRANSCRIPTION, make_settings())
+    deltas, error = _drain_until(stream, svc.LLMUpstreamError)
+    assert deltas == DELTAS[:2] and error.retryable
+    assert len(events(caplog, "llm_request_failed")) == 1
+    assert not events(caplog, "estimation_cancelled") and fake.closed
+
+
+def test_openai_error_partway(fake_openai, caplog):
+    fake = FakeOpenAIStream(openai_chunks(DELTAS), error=connection_error(openai), error_after=2)
+    fake_openai(fake)
+    stream = svc.stream_estimation(TRANSCRIPTION, make_openai_settings())
+    deltas, _error = _drain_until(stream, svc.LLMUpstreamError)
+    assert deltas == DELTAS[:2] and fake.closed
+    assert len(events(caplog, "llm_request_failed")) == 1
+
+
+def test_openai_stream_without_usage_is_an_upstream_error(fake_openai, caplog):
+    fake_openai(FakeOpenAIStream(openai_chunks(DELTAS, usage=None)))
+    with pytest.raises(svc.LLMUpstreamError, match="without usage") as info:
+        _drain(svc.stream_estimation(TRANSCRIPTION, make_openai_settings()))
+    assert info.value.retryable
+    assert len(events(caplog, "llm_request_failed")) == 1
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+def test_closing_early_cancels_the_stream(fake_anthropic, fake_openai, caplog, provider):
+    if provider == "anthropic":
+        fake = FakeAnthropicStream(DELTAS)
+        fake_anthropic(fake)
+        settings = make_settings()
+    else:
+        fake = FakeOpenAIStream(openai_chunks(DELTAS))
+        fake_openai(fake)
+        settings = make_openai_settings()
+    stream = svc.stream_estimation(TRANSCRIPTION, settings)
+    assert next(stream) == DELTAS[0]
+    stream.close()
+    assert fake.closed and stream.result is None
+    [cancelled] = events(caplog, "estimation_cancelled")
+    assert cancelled["output_chars"] == len(DELTAS[0])
+    assert not events(caplog, "estimation_generated")
+
+
+def test_close_after_the_end_does_nothing(fake_anthropic, caplog):
+    fake_anthropic(FakeAnthropicStream(DELTAS))
+    stream = svc.stream_estimation(TRANSCRIPTION, make_settings())
+    _drain(stream)
+    stream.close()
+    assert stream.result is not None
+    assert not events(caplog, "estimation_cancelled")

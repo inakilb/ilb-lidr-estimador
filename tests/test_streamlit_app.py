@@ -4,11 +4,20 @@ import logging
 
 import anthropic
 import pytest
+import streamlit
+from streamlit.runtime.scriptrunner_utils.exceptions import StopException
 from streamlit.testing.v1 import AppTest
 
 from app.schemas.estimation import MAX_TRANSCRIPTION_CHARS
 from app.services import llm_service
-from helpers import FAKE_ANTHROPIC_KEY, REPO_ROOT, anthropic_response, events, status_error
+from helpers import (
+    FAKE_ANTHROPIC_KEY,
+    REPO_ROOT,
+    FakeAnthropicStream,
+    anthropic_response,
+    events,
+    status_error,
+)
 
 APP_FILE = REPO_ROOT / "streamlit_app.py"
 
@@ -22,6 +31,14 @@ TRANSCRIPTION_2 = (
 )
 ESTIMATION_1 = "## Estimación: Web de citas\n\n### Desglose de tareas\n\nPrimera estimación."
 ESTIMATION_2 = "## Estimación: App de academia\n\n### Desglose de tareas\n\nSegunda estimación."
+
+
+def streamed(text: str, **kwargs) -> FakeAnthropicStream:
+    """A fake Anthropic stream that sends `text` in three deltas."""
+    third = max(1, len(text) // 3)
+    deltas = [text[:third], text[third : 2 * third], text[2 * third :]]
+    final = kwargs.pop("final", None) or anthropic_response(text)
+    return FakeAnthropicStream(deltas, final, **kwargs)
 
 
 @pytest.fixture
@@ -75,7 +92,7 @@ def test_renders_without_configuration():
 
 
 def test_transcription_is_estimated_with_the_cag_prompt(configured, fake_anthropic):
-    client = fake_anthropic(anthropic_response(ESTIMATION_1))
+    client = fake_anthropic(streamed(ESTIMATION_1))
     at = submit(run_app(), TRANSCRIPTION_1)
 
     assert [m.name for m in at.chat_message] == ["user", "assistant"]
@@ -88,9 +105,9 @@ def test_transcription_is_estimated_with_the_cag_prompt(configured, fake_anthrop
 
 
 def test_second_transcription_is_independent(configured, fake_anthropic):
-    client = fake_anthropic(anthropic_response(ESTIMATION_1))
+    client = fake_anthropic(streamed(ESTIMATION_1))
     at = submit(run_app(), TRANSCRIPTION_1)
-    client.result = anthropic_response(ESTIMATION_2)
+    client.result = streamed(ESTIMATION_2)
     at = submit(at, TRANSCRIPTION_2)
 
     # Both exchanges stay on screen, in order.
@@ -108,9 +125,66 @@ def test_second_transcription_is_independent(configured, fake_anthropic):
 
 
 def test_new_session_starts_empty(configured, fake_anthropic):
-    fake_anthropic(anthropic_response(ESTIMATION_1))
+    fake_anthropic(streamed(ESTIMATION_1))
     submit(run_app(), TRANSCRIPTION_1)
     assert len(run_app().chat_message) == 0
+
+
+def test_answer_is_streamed_and_stored(configured, fake_anthropic, monkeypatch):
+    fake = streamed(ESTIMATION_1)
+    fake_anthropic(fake)
+    written: list[list[str]] = []
+    real_write_stream = streamlit.write_stream
+
+    def recording_write_stream(stream, *args, **kwargs):
+        chunks = list(stream)
+        written.append(chunks)
+        return real_write_stream(iter(chunks), *args, **kwargs)
+
+    monkeypatch.setattr(streamlit, "write_stream", recording_write_stream)
+    at = submit(run_app(), TRANSCRIPTION_1)
+    assert written == [fake.deltas]  # rendered with st.write_stream, delta by delta
+    at.run()  # a later rerun redraws the stored, complete estimation
+    assert at.chat_message[1].markdown[0].value == ESTIMATION_1
+    assert fake.closed
+
+
+def test_interrupted_run_closes_the_stream(configured, fake_anthropic, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    fake = streamed(ESTIMATION_1)
+    fake_anthropic(fake)
+
+    def interrupted_write_stream(stream, *args, **kwargs):
+        next(iter(stream))  # the first delta is shown, then the user sends a new message
+        raise StopException()
+
+    monkeypatch.setattr(streamlit, "write_stream", interrupted_write_stream)
+    at = submit(run_app(), TRANSCRIPTION_1)
+    assert fake.closed
+    [cancelled] = events(caplog, "estimation_cancelled")
+    assert cancelled["output_chars"] == len(fake.deltas[0])
+    monkeypatch.undo()
+    at.run()
+    # The transcription is not left unanswered: a note explains the interruption.
+    (warning,) = at.chat_message[1].warning
+    assert "interrumpida" in warning.value
+
+
+def test_new_run_shows_unanswered_turn_as_interrupted(configured, fake_anthropic):
+    # With fast reruns, a new message starts a new run in another thread while the old run is
+    # still streaming: the old run has not recorded anything yet when the new one draws the
+    # history. The new run must show the note itself, in the right place.
+    fake_anthropic(streamed(ESTIMATION_2))
+    at = AppTest.from_file(str(APP_FILE), default_timeout=30)
+    at.session_state["turns"] = [{"transcription": TRANSCRIPTION_1, "reply": None}]
+    at.run()
+    at = submit(at, TRANSCRIPTION_2)
+
+    assert [m.name for m in at.chat_message] == ["user", "assistant", "user", "assistant"]
+    assert TRANSCRIPTION_1 in at.chat_message[0].markdown[0].value
+    (warning,) = at.chat_message[1].warning
+    assert "interrumpida" in warning.value
+    assert at.chat_message[3].markdown[0].value == ESTIMATION_2
 
 
 # --------------------------------------------------------------------------- validation
@@ -159,15 +233,33 @@ def test_upstream_error_keeps_the_chat_usable(configured, fake_anthropic, status
         assert "Vuelve a intentarlo" not in error.value
 
     # The next transcription can be submitted and is estimated.
-    client.result = anthropic_response(ESTIMATION_2)
+    client.result = streamed(ESTIMATION_2)
     at = submit(at, TRANSCRIPTION_2)
     assert at.chat_message[3].markdown[0].value == ESTIMATION_2
     # The earlier error is redrawn as an error after the rerun.
     assert at.chat_message[1].error
 
 
+def test_error_partway_discards_the_partial_text(configured, fake_anthropic):
+    error = status_error(anthropic.InternalServerError, 529)
+    fake = streamed(ESTIMATION_1, error=error, error_after=1)
+    client = fake_anthropic(fake)
+    at = submit(run_app(), TRANSCRIPTION_1)
+    (shown_error,) = at.chat_message[1].error
+    assert "Vuelve a intentarlo" in shown_error.value
+    assert "Se ha descartado la estimación parcial" in shown_error.value
+    assert fake.closed
+
+    # After a rerun only the error remains in that reply.
+    at.run()
+    assert not at.chat_message[1].markdown and at.chat_message[1].error
+    assert len(client.calls) == 1
+
+
 def test_incomplete_estimation_is_an_error(configured, fake_anthropic):
-    fake_anthropic(anthropic_response(ESTIMATION_1, stop_reason="max_tokens"))
+    fake_anthropic(
+        streamed(ESTIMATION_1, final=anthropic_response(ESTIMATION_1, stop_reason="max_tokens"))
+    )
     at = submit(run_app(), TRANSCRIPTION_1)
     (error,) = at.chat_message[1].error
     assert "no devolvió una estimación completa" in error.value
