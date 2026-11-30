@@ -83,9 +83,15 @@ Service messages are already safe for the HTTP API (no keys, no transcription), 
 
 ### 8. Dependency and image
 
-`streamlit` is a runtime dependency (`uv add streamlit`), so `requirements.txt` and `pip install -r requirements.txt` include it. The current release is 1.67, which requires Python 3.11 or newer and fits the project. The Docker image installs from the same lock, so it also gets Streamlit. That makes it larger but doesn't change what it runs. `.dockerignore` excludes `streamlit_app.py` and `.streamlit/`.
+`streamlit` (1.67, Python 3.11 or newer) goes into a `ui` dependency group, and `[tool.uv] default-groups = ["dev", "ui"]`:
 
-- Alternative: an optional `ui` dependency group. Rejected because `pip install -r requirements.txt` would then not install the UI, and the course runs `streamlit run` straight after installing.
+- `uv sync` installs it, and `uv export --no-dev` keeps it in `requirements.txt`, so `pip install -r requirements.txt` installs the UI too (checked: `--no-dev` drops only `dev`);
+- the Dockerfile installs with `uv sync --locked --no-default-groups --no-install-project` (it used `--no-dev`), so the image gets neither the dev tools nor Streamlit. `.dockerignore` also excludes `streamlit_app.py` and `.streamlit/`.
+
+Found during apply: as a plain runtime dependency, Streamlit and its dependencies (pyarrow, pandas, numpy) took the API image from 229 MB to 1 GB, for code the image never runs. With the group, the image is back to 229 MB.
+
+- Alternative: a runtime dependency, accepting a 1 GB image. Rejected because of the size, for nothing in return.
+- Alternative: an optional extra (`[project.optional-dependencies]`). Rejected because `requirements.txt` would leave it out unless exported with `--extra`, and the project has no build backend to install extras from.
 
 ### 9. CI smoke test
 
@@ -102,7 +108,7 @@ The step polls `/_stcore/health` for up to 30 s, then checks that `/` answers 20
 - [The `AppTest` API changes between Streamlit versions] → The version is pinned by `uv.lock`, and the tests use only the documented `chat_input`, `chat_message`, `error` and `markdown` accessors.
 - [A long LLM call blocks the script run; the page shows "Running…" with no feedback] → An `st.spinner("Generando la estimación…")` is shown during the call. Change 2 (streaming) removes the wait.
 - [No `request_id` in UI log events] → Accepted for local use. If the UI becomes shared, a request ID can be bound with `structlog.contextvars` per submission (could be done in change 2).
-- [A larger Docker image because of Streamlit] → Accepted. It doesn't affect what the image runs, and splitting the dependencies is not worth it for the course.
+- [`default-groups` is uv-specific: a plain `uv sync --no-dev` (Docker before this change) would still install `ui`] → The Dockerfile uses `--no-default-groups`, and `tests/test_docker.py` checks that flag.
 - [Anyone who can reach the Streamlit port can spend the API key] → Streamlit listens locally by default. The README says the UI is for local use, and API key auth is already a planned future change.
 
 ## Migration Plan

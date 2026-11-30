@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/inakilb/ilb-lidr-estimador/actions/workflows/ci.yml/badge.svg)](https://github.com/inakilb/ilb-lidr-estimador/actions/workflows/ci.yml)
 
-Estimador de proyectos de software con arquitectura **CAG** (Cache-Augmented Generation). Proyecto 1 del curso LIDR, sesión 2.
+Estimador de proyectos de software con arquitectura **CAG** (Cache-Augmented Generation). Proyecto 1 del curso LIDR, sesiones 2 y 3.
 
-Es un servicio FastAPI que recibe la transcripción de una reunión con un cliente y devuelve una estimación de software generada por un LLM. Usa como referencia unos ejemplos de estimaciones previas que se inyectan directamente en el prompt.
+Es un servicio FastAPI que recibe la transcripción de una reunión con un cliente y devuelve una estimación de software generada por un LLM. Usa como referencia unos ejemplos de estimaciones previas que se inyectan directamente en el prompt. Desde la sesión 3 también tiene una [interfaz de chat con Streamlit](#interfaz-de-chat-streamlit), para pegar la transcripción y leer la estimación sin usar curl ni Swagger.
 
 ```text
 transcripción → inyectar contexto estático (ejemplos) → LLM → estimación en JSON
@@ -14,6 +14,7 @@ transcripción → inyectar contexto estático (ejemplos) → LLM → estimació
 
 - Python 3.11, gestionado con [uv](https://docs.astral.sh/uv/)
 - FastAPI + Uvicorn
+- Streamlit para la interfaz de chat
 - pydantic-settings + python-dotenv para la configuración
 - structlog para los logs estructurados (JSON en producción)
 - LLM: Anthropic (`claude-haiku-4-5`) por defecto. OpenAI (`gpt-4o-mini`) se puede elegir con `LLM_PROVIDER`, y más adelante se añadirán otros proveedores
@@ -41,6 +42,8 @@ app/
 └── context/
     ├── __init__.py
     └── examples.py      # Ejemplos de estimaciones previas (few-shot)
+streamlit_app.py         # Interfaz de chat (Streamlit): streamlit run streamlit_app.py
+.streamlit/config.toml   # Configuración de Streamlit (sin secretos)
 transcripciones/         # Peticiones de ejemplo ({"transcription": ...}) para probar el endpoint
 tests/                   # Tests automáticos (pytest), sin llamadas al LLM
 scripts/                 # check_live_estimation.py: comprobación de la prueba en vivo de CI
@@ -90,6 +93,21 @@ Con el servidor arrancado:
 
 Siempre responde 200. Si la configuración no es válida (por ejemplo, falta la API key), devuelve `"status": "degraded"`, `"llm": null` y un `detail` con el problema. Por eso un monitor o la pipeline de CI deben comprobar el campo `status`, no solo el código HTTP. Los logs de la aplicación usan el nivel de `LOG_LEVEL`.
 
+## Interfaz de chat (Streamlit)
+
+```bash
+uv run streamlit run streamlit_app.py   # http://localhost:8501
+```
+
+Streamlit está en el grupo de dependencias `ui`, que `uv sync` instala por defecto y que también está en `requirements.txt`. No hace falta arrancar el servidor FastAPI: la interfaz llama directamente al mismo servicio (`app/services/llm_service.py`), con el mismo system prompt y los mismos ejemplos que `POST /api/v1/estimate`.
+
+- **Un mensaje, una estimación.** Cada mensaje que envías es una transcripción y recibe su propia estimación. El modelo no ve los mensajes anteriores. El historial solo se mantiene en pantalla mientras dure la sesión del navegador; al recargar la página empieza vacío.
+- **Validación.** Se aplican los mismos límites que en el endpoint: entre 50 y 50.000 caracteres, sin contar los espacios del principio y del final. Si el texto no los cumple, la interfaz lo dice y no llama al LLM.
+- **Configuración.** Las claves y el resto de variables se leen del `.env` a través de `app/config.py`, igual que en la API. No se usa `st.secrets`. Si cambias el `.env`, reinicia Streamlit. Si la configuración no es válida (por ejemplo, falta la API key), la página carga igualmente y el error se muestra al enviar la transcripción.
+- **Errores.** Los fallos del proveedor, las estimaciones incompletas y los problemas de configuración se muestran como un mensaje de error en el chat, sin trazas, y se puede seguir usando. Si el error es temporal, el mensaje indica que se puede reintentar.
+- **Logs.** Los eventos del servicio (`estimation_generated`, `estimation_evaluated`…) se escriben en la terminal donde se ejecuta Streamlit, con el formato de `APP_ENV`. No llevan `request_id`, porque no pasan por el middleware de FastAPI.
+- **Uso local.** Cualquiera que acceda al puerto de Streamlit puede gastar tu API key. Úsala en local.
+
 ## Docker
 
 Alternativa a `uv`: solo necesitas Docker (por ejemplo, Docker Desktop) y no hace falta tener Python instalado.
@@ -107,7 +125,7 @@ docker build -t estimador-cag .
 docker run --rm -p 8000:8000 --env-file .env estimador-cag
 ```
 
-- **Imagen.** Build en dos etapas con uv (versión fijada) y dependencias instaladas con `uv sync --locked` desde `uv.lock`. La imagen final solo contiene el entorno virtual y `app/`, ocupa unos 230 MB y se ejecuta con un usuario sin privilegios.
+- **Imagen.** Build en dos etapas con uv (versión fijada) y dependencias instaladas con `uv sync --locked --no-default-groups` desde `uv.lock`: ni las herramientas de desarrollo ni Streamlit, que la imagen no usa. La imagen final solo contiene el entorno virtual y `app/`, ocupa unos 230 MB y se ejecuta con un usuario sin privilegios.
 - **Sin secretos en la imagen.** `.dockerignore` excluye `.env`, y la configuración (API keys, proveedor, modelo) llega como variables de entorno al arrancar el contenedor.
 - **Health check.** Docker consulta `/health` cada 30 s y solo marca el contenedor como _healthy_ si responde `"status": "ok"`. Si falta la API key, el servicio arranca igualmente y `/health` devuelve `degraded`, pero Docker marca el contenedor como _unhealthy_. Puedes verlo con `docker ps`.
 - **CI.** El job `docker` de la pipeline construye la imagen, arranca el contenedor con claves ficticias y espera a que Docker lo marque como _healthy_.
@@ -460,7 +478,7 @@ Se ha estimado `tienda-vinos.json` dos veces: con los 7 ejemplos en el prompt, c
 ## Tests y CI
 
 ```bash
-uv run pytest            # 308 tests, unos 3 segundos
+uv run pytest            # 325 tests, unos 6 segundos
 uv run ruff check .      # linter
 uv run ruff format .     # formatea el código (en CI se comprueba con --check)
 ```
@@ -469,22 +487,23 @@ ruff usa la configuración del curso (`line-length = 100`, `target-version = "py
 
 Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: cada test se ejecuta en una carpeta temporal y sin variables de configuración. Los clientes de Anthropic y OpenAI se sustituyen por versiones falsas que registran las llamadas.
 
-| Módulo                          | Qué comprueba                                                                                                            |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `tests/test_structure.py`       | La estructura de carpetas del curso, que `.env` esté en `.gitignore` y que `.env.example` no tenga valores               |
-| `tests/test_config.py`          | Carga desde `.env` y desde el entorno, valores por defecto, validaciones y que las claves no se muestren                 |
-| `tests/test_model_catalog.py`   | Catálogo de modelos: proveedor, precios, opciones de petición y modelo por defecto de cada proveedor                     |
-| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos                                                               |
-| `tests/test_llm_service.py`     | Prompt (con y sin ejemplos), peticiones a cada proveedor y modelo, caché, tokens, coste, opciones y errores              |
-| `tests/test_evaluation.py`      | Evaluación automática: cada regla, con salidas reales y casos sintéticos                                                 |
-| `tests/test_estimations.py`     | Validación de la petición, opciones, respuesta y códigos de error HTTP del endpoint                                      |
-| `tests/test_app.py`             | Swagger, router montado, `/health` (ok y degraded), redirección de `/` y arranque                                        |
-| `tests/test_logging.py`         | Logs estructurados: JSON o consola, niveles, `X-Request-ID`, eventos, errores inesperados y que no se registren secretos |
-| `tests/test_cors.py`            | CORS: formato de `CORS_ALLOWED_ORIGINS`, cabeceras, desactivado por defecto y configuración no válida                    |
-| `tests/test_docker.py`          | `Dockerfile`, `docker-compose.yml` y `.dockerignore` (sin construir la imagen)                                           |
-| `tests/test_transcripciones.py` | Que los ficheros de `transcripciones/` sean peticiones válidas                                                           |
-| `tests/test_live_check.py`      | El script de comprobación de la prueba en vivo de CI, con respuestas y logs sintéticos                                   |
-| `tests/test_ci_workflow.py`     | Que las actions del workflow estén fijadas a un commit, con su versión como comentario                                   |
+| Módulo                          | Qué comprueba                                                                                                                |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `tests/test_structure.py`       | La estructura del curso, las dependencias, que `.env` esté en `.gitignore` y que `.env.example` no tenga valores             |
+| `tests/test_config.py`          | Carga desde `.env` y desde el entorno, valores por defecto, validaciones y que las claves no se muestren                     |
+| `tests/test_model_catalog.py`   | Catálogo de modelos: proveedor, precios, opciones de petición y modelo por defecto de cada proveedor                         |
+| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos                                                                   |
+| `tests/test_llm_service.py`     | Prompt (con y sin ejemplos), peticiones a cada proveedor y modelo, caché, tokens, coste, opciones y errores                  |
+| `tests/test_evaluation.py`      | Evaluación automática: cada regla, con salidas reales y casos sintéticos                                                     |
+| `tests/test_estimations.py`     | Validación de la petición, opciones, respuesta y códigos de error HTTP del endpoint                                          |
+| `tests/test_app.py`             | Swagger, router montado, `/health` (ok y degraded), redirección de `/` y arranque                                            |
+| `tests/test_logging.py`         | Logs estructurados: JSON o consola, niveles, `X-Request-ID`, eventos, errores inesperados y que no se registren secretos     |
+| `tests/test_cors.py`            | CORS: formato de `CORS_ALLOWED_ORIGINS`, cabeceras, desactivado por defecto y configuración no válida                        |
+| `tests/test_docker.py`          | `Dockerfile`, `docker-compose.yml` y `.dockerignore` (sin construir la imagen)                                               |
+| `tests/test_transcripciones.py` | Que los ficheros de `transcripciones/` sean peticiones válidas                                                               |
+| `tests/test_streamlit_app.py`   | La interfaz de chat: historial, una llamada por mensaje con el prompt CAG, validación, errores y que no se muestren secretos |
+| `tests/test_live_check.py`      | El script de comprobación de la prueba en vivo de CI, con respuestas y logs sintéticos                                       |
+| `tests/test_ci_workflow.py`     | Que las actions del workflow estén fijadas a un commit, con su versión como comentario                                       |
 
 **Pipeline** (`.github/workflows/ci.yml`, GitHub Actions). Se ejecuta en cada push y pull request:
 
@@ -492,7 +511,7 @@ Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: ca
 2. Pasa el linter y comprueba el formato con ruff (`ruff check` y `ruff format --check`).
 3. Comprueba que `requirements.txt` coincide con `uv.lock`.
 4. Ejecuta los tests.
-5. Hace una prueba de humo: arranca el servicio con `uvicorn` y claves ficticias, y comprueba que `/health` responde 200 con `status: ok`, que `/docs` responde 200 y que `vacia.json` devuelve 422. Nada de esto llama al LLM.
+5. Hace una prueba de humo: arranca el servicio con `uvicorn` y claves ficticias, y comprueba que `/health` responde 200 con `status: ok`, que `/docs` responde 200 y que `vacia.json` devuelve 422. Después arranca la interfaz de chat con `streamlit run` y comprueba que `/_stcore/health` y `/` responden 200. Nada de esto llama al LLM.
 
 El job `docker` construye la imagen y arranca el contenedor (ver [Docker](#docker)).
 
@@ -545,3 +564,10 @@ El código se desarrolla con [OpenSpec](https://github.com/Fission-AI/OpenSpec):
 | 6    | Aplicación FastAPI (`GET /health`, Swagger)                  | Hecho  |
 | 7    | Verificación                                                 | Hecho  |
 | 8    | Pipeline de CI y transcripción de ejemplo                    | Hecho  |
+
+| Sesión 3 | Entrega                                                           | Estado    |
+| -------- | ----------------------------------------------------------------- | --------- |
+| Nivel 1  | Chat básico con Streamlit (`streamlit_app.py`)                    | Hecho     |
+| Nivel 2  | Respuesta en streaming                                            | Pendiente |
+| Nivel 3  | Panel lateral con el contexto CAG y métricas de la última llamada | Pendiente |
+| Extra    | Opciones en la interfaz e informe HTML para comparar estimaciones | Pendiente |

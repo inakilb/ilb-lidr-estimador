@@ -16,11 +16,12 @@ WORKDIR /app
 # are only reinstalled when pyproject.toml or uv.lock actually change.
 COPY pyproject.toml uv.lock ./
 
-# Install production dependencies only (no dev tools like pytest).
+# Install the API's runtime dependencies only: no dependency groups (dev tools,
+# and the Streamlit chat UI, which the image does not run).
 # --locked fails the build if uv.lock is out of date with pyproject.toml.
 # --no-install-project skips installing the project itself: it has no build
 # backend, and app/ is copied as source in the runtime stage.
-RUN uv sync --locked --no-dev --no-install-project
+RUN uv sync --locked --no-default-groups --no-install-project
 
 
 # =============================================================================

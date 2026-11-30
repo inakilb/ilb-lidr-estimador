@@ -31,7 +31,7 @@ def test_uv_pinned_and_locked_sync():
     assert re.search(r"astral-sh/uv:\d+\.\d+\.\d+ ", uv_copy), (
         "uv image must be pinned to a version"
     )
-    assert "uv sync --locked --no-dev --no-install-project" in DOCKERFILE
+    assert "uv sync --locked --no-default-groups --no-install-project" in DOCKERFILE
 
 
 def test_runs_as_non_root_before_cmd():

@@ -6,8 +6,8 @@
 # tests/test_ci_workflow.py enforces the format.
 #
 # - test: locked install, ruff lint and format check, requirements.txt in sync with uv.lock,
-#   offline test suite, and a smoke test of the real app started with uvicorn (dummy keys,
-#   no LLM calls, no cost).
+#   offline test suite, a smoke test of the real app started with uvicorn, and a smoke test
+#   of the Streamlit chat UI (streamlit run, dummy keys, no LLM calls, no cost).
 # - docker: builds the image, runs the container with dummy keys, waits until Docker
 #   reports it healthy and checks /health and /docs (no LLM calls, no secrets).
 # - live: optional, manual only (Actions > CI > Run workflow > live). Sends one real
@@ -101,13 +101,43 @@ jobs:
           echo "POST /api/v1/estimate (vacia.json) -> $code"
           test "$code" = 422
 
+      - name: Start the chat UI (streamlit run, dummy keys)
+        env:
+          LLM_PROVIDER: anthropic
+          ANTHROPIC_API_KEY: ci-dummy-key
+          LOG_LEVEL: INFO
+        run: |
+          uv run streamlit run streamlit_app.py --server.port 8501 --server.headless true \
+            > streamlit.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8501/_stcore/health > /dev/null && exit 0
+            sleep 1
+          done
+          echo "::error::the Streamlit app did not start within 30 s"
+          exit 1
+
+      - name: Smoke test of the chat UI (/_stcore/health, /)
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8501/_stcore/health)
+          echo "GET /_stcore/health -> $code"
+          test "$code" = 200
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8501/)
+          echo "GET / -> $code"
+          test "$code" = 200
+
       - name: Server log
         if: failure()
         run: cat server.log || true
 
-      - name: Stop the service
+      - name: Streamlit log
+        if: failure()
+        run: cat streamlit.log || true
+
+      - name: Stop the service and the chat UI
         if: always()
-        run: pkill -f "uvicorn app.main:app" || true
+        run: |
+          pkill -f "uvicorn app.main:app" || true
+          pkill -f "streamlit run streamlit_app.py" || true
 
   docker:
     name: Docker image and container

@@ -1,0 +1,13 @@
+# Streamlit settings for streamlit_app.py (tracked; no secrets here).
+# Keys come from .env through app/config.py; .streamlit/secrets.toml is not used and is gitignored.
+
+[server]
+# No browser auto-open and no "enter your email" prompt on first run.
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+# Never show tracebacks on the page: the app shows its own error messages.
+showErrorDetails = "none"

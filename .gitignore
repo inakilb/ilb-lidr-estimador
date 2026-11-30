@@ -14,3 +14,6 @@ wheels/
 
 # Local documentation not committed to version control
 _docs/
+
+# Streamlit secrets (not used: keys come from .env)
+.streamlit/secrets.toml

@@ -22,6 +22,15 @@ dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]
+ui = [
+    "streamlit>=1.67.0",
+]
+
+[tool.uv]
+# `uv sync` installs the chat UI (group `ui`: streamlit) and the dev tools by default, and
+# `uv export --no-dev` keeps `ui` in requirements.txt. The Docker image runs only the API and
+# uses `--no-default-groups`, so Streamlit and its dependencies (pyarrow, pandas) stay out.
+default-groups = ["dev", "ui"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

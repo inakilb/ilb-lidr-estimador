@@ -87,3 +87,27 @@ def test_extra_folders_do_not_break_structure():
     assert (REPO_ROOT / "transcripciones").is_dir()
     for path in REQUIRED_PATHS:
         assert (REPO_ROOT / path).is_file()
+
+
+def _names(deps: list[str]) -> set[str]:
+    return {dep.split(">")[0].split("=")[0].split("[")[0].strip() for dep in deps}
+
+
+def test_declared_dependencies():
+    import tomllib
+
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+    runtime = _names(pyproject["project"]["dependencies"])
+    required = {"fastapi", "uvicorn", "pydantic-settings", "python-dotenv"}
+    assert required <= runtime, f"missing runtime dependencies: {required - runtime}"
+    assert runtime & {"openai", "anthropic"}, "no LLM SDK declared"
+
+    # The chat UI: group `ui`, installed by default (uv sync, requirements.txt), not in the image.
+    assert "streamlit" in _names(pyproject["dependency-groups"]["ui"])
+    assert "streamlit" not in runtime
+    assert "ui" in pyproject["tool"]["uv"]["default-groups"]
+
+
+def test_requirements_txt_includes_the_ui():
+    lines = (REPO_ROOT / "requirements.txt").read_text().splitlines()
+    assert any(line.startswith("streamlit==") for line in lines)
