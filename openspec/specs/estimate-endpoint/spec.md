@@ -24,7 +24,7 @@ The request body SHALL be validated by `EstimationRequest`, with a required fiel
 - values longer than 50,000 characters are rejected;
 - unknown fields are ignored.
 
-It SHALL also accept the optional fields `use_examples` (boolean, default `true`), `evaluate` (boolean, default `true`) and `model` (string or null, default `null`), defined in `request-options`, and SHALL pass them to the LLM service.
+It SHALL also accept the optional fields `use_examples` (boolean, default `true`), `evaluate` (boolean, default `true`), `provider` (`anthropic`, `openai` or null, default `null`) and `model` (string or null, default `null`), defined in `request-options`, and SHALL pass them to the LLM service.
 
 The schema SHALL include an example transcription for the API documentation, and SHALL declare the minimum and maximum lengths in the OpenAPI schema.
 
@@ -55,8 +55,8 @@ The schema SHALL include an example transcription for the API documentation, and
 
 #### Scenario: Options passed to the service
 
-- **WHEN** the request sets `use_examples`, `evaluate` or `model`
-- **THEN** the LLM service receives those values; when omitted, it receives `true`, `true` and `null`
+- **WHEN** the request sets `use_examples`, `evaluate`, `provider` or `model`
+- **THEN** the LLM service receives those values; when omitted, it receives `true`, `true`, `null` and `null`
 
 ### Requirement: Response schema
 
@@ -86,6 +86,7 @@ A successful response SHALL match `EstimationResponse`:
 Service failures SHALL be returned as JSON errors with a `detail` message and these status codes:
 
 - `UnsupportedModelError` → 422;
+- `ProviderNotConfiguredError` → 422;
 - `UnsupportedProviderError` → 501;
 - `LLMUpstreamError` with `retryable` true → 503, with a `Retry-After` header;
 - `LLMUpstreamError` with `retryable` false → 502;
@@ -98,6 +99,11 @@ No `detail` message SHALL contain an API key.
 
 - **WHEN** the service raises `UnsupportedModelError` for the request's `model`
 - **THEN** the response is 422 with the error's message in `detail`
+
+#### Scenario: Provider not configured
+
+- **WHEN** the service raises `ProviderNotConfiguredError` for the request's `provider`
+- **THEN** the response is 422 with the error's message in `detail`, which names the missing variable and no key value
 
 #### Scenario: Provider temporarily unavailable
 
