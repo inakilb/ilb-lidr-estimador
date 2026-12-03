@@ -38,13 +38,18 @@ Numbers SHALL use the Spanish format. Missing values (no cost for a model outsid
 The comparison report SHALL be one self-contained HTML document in Spanish with:
 
 1. a title, the date and time it was generated, and the number of estimations, plus the number of turns left out because they produced no estimation, when there are any;
-2. a summary table with one row per estimation, in conversation order: number, time, a transcription label, model, examples (yes/no), evaluated (yes/no), input tokens, output tokens, cost, response time and score. The transcription label SHALL be `T1`, `T2`… assigned by first appearance, and the same transcription text SHALL get the same label, so estimations of the same input can be compared;
+2. a summary table with one row per estimation, in conversation order: number, time, a transcription label, provider, model, examples (yes/no), evaluated (yes/no), input tokens, output tokens, cost, response time and score. The transcription label SHALL be `T1`, `T2`… assigned by first appearance, and the same transcription text SHALL get the same label, so estimations of the same input can be compared;
 3. each estimation as a section with the same content as its per-estimation report, linked from its row in the table.
 
 #### Scenario: Same transcription with different options
 
 - **WHEN** a session has three estimations, the first and the third of the same transcription with and without examples, and the second of another one
 - **THEN** the summary table has three rows labelled `T1`, `T2`, `T1`, and shows "sí" and "no" in the examples column for the first and third rows
+
+#### Scenario: Same transcription with two providers
+
+- **WHEN** a session has two estimations of the same transcription, one with `anthropic` and one with `openai`
+- **THEN** both rows are labelled `T1`, and the provider column shows `anthropic` and `openai`
 
 #### Scenario: Failed turns left out
 

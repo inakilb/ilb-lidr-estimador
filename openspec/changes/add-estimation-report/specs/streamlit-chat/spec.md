@@ -4,23 +4,29 @@
 
 ### Requirement: Estimation options
 
-The sidebar SHALL have an "Opciones" section, right below the metrics section, with the three request options the API accepts:
+The sidebar SHALL have an "Opciones" section, right below the metrics section, with the four request options the API accepts:
 
-- **Model**: a selector listing the models of `app.model_catalog.MODELS` whose provider is the configured `LLM_PROVIDER`, plus the configured `LLM_MODEL` if it is not in the catalog. It SHALL default to the configured `LLM_MODEL`, and show the provider.
+- **Provider**: a selector listing the providers available to the service (registered, with an API key configured), the configured `LLM_PROVIDER` first and selected by default. Providers without a key SHALL be named in a caption with the variable to set, never with a value.
+- **Model**: a selector listing the models of `app.model_catalog.MODELS` whose provider is the selected provider, the provider's default model first: the configured `LLM_MODEL` (also when it is not in the catalog) for the configured provider, the catalog default for the other one. It SHALL default to that model, and SHALL reset to it when the selected provider changes.
 - **Use examples** (`use_examples`): a toggle, on by default.
 - **Evaluate** (`evaluate`): a toggle, on by default.
 
-The selected values SHALL be kept in `st.session_state` across reruns. When the settings are invalid, the section SHALL show the configuration warning (`describe_config_error()`, no values) in place of the model selector, and the toggles SHALL still be shown.
+The selected values SHALL be kept in `st.session_state` across reruns. When the settings are invalid, the section SHALL show the configuration warning (`describe_config_error()`, no values) in place of the provider and model selectors, and the toggles SHALL still be shown.
 
 #### Scenario: Defaults
 
-- **WHEN** the app is loaded with `LLM_PROVIDER=anthropic` and no `LLM_MODEL`
-- **THEN** the model selector offers `claude-haiku-4-5` and `claude-haiku-5-5`, with `claude-haiku-4-5` selected, and both toggles are on
+- **WHEN** the app is loaded with `LLM_PROVIDER=anthropic`, only `ANTHROPIC_API_KEY` set and no `LLM_MODEL`
+- **THEN** the provider selector offers only `anthropic`, a caption says `OPENAI_API_KEY` is needed for `openai`, the model selector offers `claude-haiku-4-5` and `claude-haiku-5-5` with `claude-haiku-4-5` selected, and both toggles are on
 
-#### Scenario: Only the configured provider's models
+#### Scenario: Both providers available
 
-- **WHEN** the app is loaded with `LLM_PROVIDER=openai`
-- **THEN** the model selector offers only the OpenAI catalog models
+- **WHEN** the app is loaded with `LLM_PROVIDER=anthropic` and both API keys set
+- **THEN** the provider selector offers `anthropic` then `openai`, with `anthropic` selected
+
+#### Scenario: Provider changed
+
+- **WHEN** both API keys are set and the user selects `openai` after having selected `claude-haiku-5-5`
+- **THEN** the model selector offers only the OpenAI catalog models, with `gpt-4o-mini` selected
 
 #### Scenario: Invalid configuration
 
@@ -64,17 +70,22 @@ The "Sesión" section SHALL have a "Limpiar historial" button that empties the c
 
 ### Requirement: One transcription, one estimation
 
-Each message the user submits SHALL be treated as one meeting transcription and SHALL produce exactly one estimation. The app SHALL call `stream_estimation()` from `app.services.llm_service` with that text only and with the options selected in the sidebar when the message is sent (`model`, `use_examples`, `evaluate`), so the request is the same one `POST /api/v1/estimate` sends with those options: the system prompt is `build_system_prompt(use_examples)`, the expert estimator role plus, with examples on, every `ESTIMATION_EXAMPLES` entry. Earlier messages of the conversation SHALL NOT be sent to the LLM. The estimation SHALL be streamed into an assistant message with `st.write_stream`, so the text appears as the model writes it. When the stream ends, the final estimation text (`stream.result.estimation`) SHALL be stored in the conversation and rendered as Markdown on later reruns. The app SHALL close the stream when the script run ends for any reason, including Streamlit interrupting it because the user sent a new message or changed a widget, so an abandoned estimation stops at once and is logged as cancelled.
+Each message the user submits SHALL be treated as one meeting transcription and SHALL produce exactly one estimation. The app SHALL call `stream_estimation()` from `app.services.llm_service` with that text only and with the options selected in the sidebar when the message is sent (`provider`, `model`, `use_examples`, `evaluate`), so the request is the same one `POST /api/v1/estimate` sends with those options: the system prompt is `build_system_prompt(use_examples)`, the expert estimator role plus, with examples on, every `ESTIMATION_EXAMPLES` entry. Earlier messages of the conversation SHALL NOT be sent to the LLM. The estimation SHALL be streamed into an assistant message with `st.write_stream`, so the text appears as the model writes it. When the stream ends, the final estimation text (`stream.result.estimation`) SHALL be stored in the conversation and rendered as Markdown on later reruns. The app SHALL close the stream when the script run ends for any reason, including Streamlit interrupting it because the user sent a new message or changed a widget, so an abandoned estimation stops at once and is logged as cancelled.
 
 #### Scenario: Transcription estimated
 
 - **WHEN** the user submits a valid transcription with the default options
-- **THEN** the app shows it as a user message, makes one LLM call whose system prompt equals `build_system_prompt()` and whose user message contains only that transcription, with the configured model, and shows the returned estimation as an assistant message
+- **THEN** the app shows it as a user message, makes one LLM call whose system prompt equals `build_system_prompt()` and whose user message contains only that transcription, with the configured provider and model, and shows the returned estimation as an assistant message
 
 #### Scenario: Options applied
 
 - **WHEN** the user selects another catalog model of the provider, turns off the examples and the evaluation, and submits a transcription
 - **THEN** the LLM call uses that model and the system prompt `build_system_prompt(use_examples=False)`, and the stored result has no evaluation
+
+#### Scenario: Other provider applied
+
+- **WHEN** both API keys are set, the user selects `openai` and submits a transcription
+- **THEN** the LLM call goes to OpenAI with `gpt-4o-mini`, and the stored metrics have `provider` `openai`
 
 #### Scenario: Answer streamed
 

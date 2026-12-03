@@ -2,12 +2,19 @@
 
 ## Why
 
-The chat always estimates with the configured model, the CAG examples on and the evaluation on, and an estimation disappears when the browser session ends. Comparing the same transcription with different options (another model of the provider, without examples, without evaluation) means changing `.env`, restarting, and copying results by hand. This change, the session 3 extra, lets the user pick the request options in the sidebar and download the results as self-contained HTML reports to keep and compare.
+The chat always estimates with the configured provider and model, the CAG examples on and the evaluation on, and an estimation disappears when the browser session ends. Comparing the same transcription with different options (another provider or model, without examples, without evaluation) means changing `.env`, restarting, and copying results by hand. Even the API can only switch models within the provider set in `.env`. This change, the session 3 extra, lets each request choose the provider, in the API and in the chat, lets the user pick every request option in the sidebar, and lets them download the results as self-contained HTML reports to keep and compare.
 
 ## What Changes
 
-- **Request options in the sidebar** (`streamlit_app.py`), in a new "Opciones" section that replaces "Modelo configurado". The same three options the API accepts:
-  - `model`: a selector with the catalog models of the configured provider, defaulting to `LLM_MODEL`;
+- **Provider per request (service and API).**
+  - `generate_estimation()` and `stream_estimation()` accept `provider` (`anthropic` or `openai`; default `LLM_PROVIDER`), and `POST /api/v1/estimate` accepts it as an optional `provider` field.
+  - Without `model`, the provider's default model is used: `LLM_MODEL` for the configured provider, the catalog default for the other one.
+  - `model` must belong to the selected provider.
+  - A provider whose API key is not configured is rejected before any call, with a new `ProviderNotConfiguredError`, which the endpoint maps to 422. Its message names the missing variable, never a value.
+  - The settings still require only the key of `LLM_PROVIDER`; the other key stays optional.
+- **Request options in the sidebar** (`streamlit_app.py`), in a new "Opciones" section that replaces "Modelo configurado". The same four options the API accepts:
+  - `provider`: a selector with the providers whose API key is configured, defaulting to `LLM_PROVIDER`; the providers without a key are listed with the variable to set;
+  - `model`: a selector with the catalog models of the selected provider, defaulting to that provider's default model, and reset to it when the provider changes;
   - `use_examples`: a toggle, on by default;
   - `evaluate`: a toggle, on by default.
 
@@ -19,7 +26,7 @@ The chat always estimates with the configured model, the CAG examples on and the
   - the estimation rendered from Markdown;
   - the transcription, collapsed (`<details>`).
 - **Session comparison HTML report.** A sidebar section "Sesión" with a download button for one report of every estimation in the session:
-  - a summary table, one row per estimation, with model, options, tokens, cost, time and score;
+  - a summary table, one row per estimation, with provider, model, options, tokens, cost, time and score;
   - a column that labels each distinct transcription (T1, T2…), so estimations of the same input are easy to spot;
   - then each estimation as in the single report.
 
@@ -32,8 +39,12 @@ The chat always estimates with the configured model, the CAG examples on and the
   - no key and no system prompt in the report.
 - **New dependency** `markdown` (Python-Markdown) in the `ui` group, to render the estimation in the report; `requirements.txt` re-exported. The API image stays without it.
 - **New module** `app/report.py`: pure functions that build the file names and the HTML, used only by the chat.
-- **Tests**: `tests/test_report.py` (content, escaping, CSP, file names, comparison table), new `AppTest` cases (options passed to the service, prompt variant, download buttons and file names, clear history), dependency checks.
-- **Docs**: README (Interfaz de chat: Opciones, Informes; Estado: extra hecho) and CLAUDE.md.
+- **Tests**:
+  - `tests/test_report.py`: content, escaping, CSP, file names, comparison table;
+  - new `AppTest` cases: options passed to the service, provider and model selectors, prompt variant, download buttons and file names, clear history;
+  - provider override in the service and in the endpoint;
+  - dependency checks.
+- **Docs**: README (Opciones de la petición: `provider`; Interfaz de chat: Opciones, Informes; Estado: extra hecho) and CLAUDE.md.
 
 Out of scope:
 
@@ -50,6 +61,9 @@ Out of scope:
 
 ### Modified Capabilities
 
+- `request-options`: "Optional request parameters" gains `provider`; "Model override" checks the model against the selected provider; new "Provider override".
+- `llm-estimation-service`: "Provider and model selection" covers the per-request provider and the unconfigured-provider error.
+- `estimate-endpoint`: "Request schema" accepts `provider`; "Error mapping" maps `ProviderNotConfiguredError` to 422.
 - `streamlit-chat`:
   - modified "One transcription, one estimation" (each message is sent with the selected options);
   - modified "CAG context sidebar" (the options section replaces "Configured model"; the prompt follows `use_examples`);
@@ -61,7 +75,12 @@ Out of scope:
 
 ## Impact
 
-- Changed: `streamlit_app.py`, `tests/test_streamlit_app.py`, `tests/test_structure.py`, `pyproject.toml`, `uv.lock`, `requirements.txt`, README.md, CLAUDE.md.
+- Changed:
+  - `app/services/llm_service.py`, `app/schemas/estimation.py`, `app/routers/estimations.py` (provider per request);
+  - `streamlit_app.py`;
+  - tests: `tests/test_streamlit_app.py`, `tests/test_structure.py`, `tests/test_llm_service.py`, `tests/test_estimations.py`;
+  - `pyproject.toml`, `uv.lock`, `requirements.txt`;
+  - README.md, CLAUDE.md.
 - New: `app/report.py`, `tests/test_report.py`.
-- No API, service, CI or Docker change. `app/report.py` is copied into the image but never imported by the API, so `markdown` is not needed there.
+- API: one new optional request field and one new 422 case. Requests without `provider` behave as before. No settings, CI or Docker change. `app/report.py` is copied into the image but never imported by the API, so `markdown` is not needed there.
 - Cost: none. Reports and options make no extra LLM call.

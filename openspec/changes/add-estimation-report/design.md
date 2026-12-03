@@ -9,7 +9,9 @@ After changes 1 to 3, `streamlit_app.py`:
 - stores `reply["metrics"]` (`estimation_metrics(result)`) on successful estimations;
 - draws a sidebar with these sections: metrics (filled at the end of the run), configured model, system prompt, CAG examples.
 
-The service already accepts the three options (`model`, `use_examples`, `evaluate`). An unsupported `model` raises `UnsupportedModelError`, which the chat already maps to "Configuración no soportada". `build_system_prompt(use_examples)` returns either variant.
+The service already accepts three options (`model`, `use_examples`, `evaluate`). An unsupported `model` raises `UnsupportedModelError`, which the chat already maps to "Configuración no soportada". `build_system_prompt(use_examples)` returns either variant.
+
+The provider, however, is fixed per process: `_resolve_settings()` only lets `model` change within `LLM_PROVIDER`. The settings validator requires the configured provider's key; the other key is optional and may already be in `.env` (the user's has both). `PROVIDERS` maps `anthropic` and `openai` to their implementations, and each one reads its key from the settings it receives.
 
 Streamlit facts that shape the design (1.67):
 
@@ -36,22 +38,45 @@ Streamlit facts that shape the design (1.67):
 
 ## Decisions
 
+### 0. Provider per request, in the service
+
+`_prepare(transcription, settings, provider, model)` resolves the request's settings in one place, for both entry points. It returns `settings.model_copy(update={"llm_provider": ..., "llm_model": ...})`, so the provider implementations stay unchanged: they already read the provider's key and the model from the settings they get.
+
+- **Resolution order:**
+  1. `provider or settings.llm_provider`;
+  2. unregistered → `UnsupportedProviderError` (as today);
+  3. key missing → `ProviderNotConfiguredError`;
+  4. `model or default`, where the default is `settings.llm_model` for the configured provider and `DEFAULT_MODELS[provider]` for the other;
+  5. a `model` given explicitly must be a catalog model of that provider → otherwise `UnsupportedModelError`, with the allowed list of that provider.
+- **Why `model_copy`, not new arguments to each provider function.** Every provider already takes `settings`. A copy with the effective provider and model keeps one source of truth for "which key, which model". The settings validator is not re-run, and does not need to be: the rules it enforces (key present, model of the right provider) are checked here explicitly.
+- **`ProviderNotConfiguredError(LLMServiceError)`, mapped to 422.**
+  - Not `UnsupportedProviderError` (501): that means "not implemented", while here the provider exists and only this server lacks its key.
+  - Not a 500: the server's configuration is valid for its default provider, and the client chose an option that this server does not offer.
+  - The message: `Provider 'openai' is not available: OPENAI_API_KEY is not set; available providers: anthropic.` No value is ever included.
+- **`available_providers(settings) -> list[str]`**: the registered providers with a key, the configured one first. The chat uses it for the selector.
+- **API field `provider: LLMProvider | None`.** It reuses the settings' `Literal["openai", "anthropic"]`, so an unknown name is a schema 422 that lists the allowed values. The router passes it through like the other options. The `model` field's description changes from "of the configured provider" to "of the request's provider".
+- **Logs.** `llm_request_started` and `estimation_generated` already carry `provider` and `model` from the effective settings, so a per-request provider shows up in them with no change.
+- **Prompt caching.** Each provider has its own cache, so switching providers within a session writes the prompt once per provider. This is expected, and the metrics show it.
+
 ### 1. Options as keyed widgets, read when a message is sent
 
-The "Opciones" section draws three keyed widgets:
+The "Opciones" section draws four keyed widgets:
 
-- `st.selectbox("Modelo", key="opt_model")`;
+- `st.selectbox("Proveedor", key="opt_provider")`, with `available_providers(settings)`;
+- `st.selectbox("Modelo", key="opt_model")`, with the models of the selected provider;
 - `st.toggle("Usar los ejemplos (CAG)", key="opt_use_examples")`;
 - `st.toggle("Evaluar la estimación", key="opt_evaluate")`.
 
-Their defaults are set in `st.session_state` the first time. `_chat()` reads the three values when a new message arrives and passes them to `stream_reply(text, options)`, which calls `stream_estimation(text, settings, model=..., use_examples=..., evaluate=...)`.
+Their defaults are set in `st.session_state` the first time. `_chat()` reads the four values when a new message arrives and passes them to `stream_reply(text, options)`, which calls `stream_estimation(text, settings, provider=..., model=..., use_examples=..., evaluate=...)`.
 
-- **Model list**: `sorted(m for m, info in MODELS.items() if info.provider == settings.llm_provider)`. The configured `LLM_MODEL` goes first, and is added if it is not in the catalog: the settings accept a non-catalog name that matches no other provider's pattern. The service checks the override again, so a stale value (the provider changed in `.env` while the session lived) ends in the usual "Configuración no soportada" error, not a crash. To avoid that case on the page, the selector resets to `LLM_MODEL` when the stored value is no longer in the list.
-- **Passing `model` always**, even when it equals `LLM_MODEL`. `_resolve_settings` accepts it, the request is identical, and the code has one path.
-- **Invalid settings**: the selector cannot be built, because the provider is unknown. The section shows the warning instead (this moves the "Modelo configurado" warning here) and keeps the toggles, so the page still renders. Sending then fails as today, with the configuration error.
+- **Provider list**: `available_providers(settings)`. The providers in `PROVIDERS` without a key get a caption, for example "openai: añade `OPENAI_API_KEY` en `.env`". With a single provider, the selector is still shown, with one option, so the section looks the same either way.
+- **Model list**: `model_choices(settings, provider)`, the catalog models of the selected provider with its default model first. For the configured provider that is `LLM_MODEL`, added if it is not in the catalog: the settings accept a non-catalog name that matches no other provider's pattern. For the other provider it is `DEFAULT_MODELS[provider]`.
+- **Reset on provider change**: the provider selector is drawn before the model selector. When the stored `opt_model` is not in the new list, it is reset to the provider's default before the model selector is drawn. The same rule covers a stale value, for example when `.env` changed while the session lived. The service checks everything again, so anything that slips through ends in the usual "Configuración no soportada" error, not a crash.
+- **Passing `provider` and `model` always**, even when they equal the configured ones. The service accepts them, the request is identical, and the code has one path.
+- **Invalid settings**: the selectors cannot be built, because the provider is unknown. The section shows the warning instead (this moves the "Modelo configurado" warning here) and keeps the toggles, so the page still renders. Sending then fails as today, with the configuration error.
 - **Alternative rejected: a form with a submit button.** The chat input already is the submit action. A second button would confuse "apply options" with "estimate".
 
-The "Modelo configurado" section disappears: its caption (provider and configured model) moves into the options section, as the help text under the selector.
+The "Modelo configurado" section disappears: its caption (provider and configured model) moves into the options section, under the selectors.
 
 ### 2. Changing an option mid-stream
 
@@ -125,9 +150,19 @@ A fresh `Markdown` instance per call (or `md.reset()`), because instances keep s
 - the comparison: rows, T labels, the skipped count, anchors;
 - safety: an HTML-escaped transcription, escaped raw HTML in the estimation, `javascript:` links dropped (also mixed-case and with leading spaces), images to alt text, the CSP present, no external `src`.
 
+Service and API (`tests/test_llm_service.py`, `tests/test_estimations.py`):
+
+- the provider override in both modes;
+- the default model per provider;
+- a model that doesn't match the requested provider;
+- the missing key (no call, message without values);
+- `available_providers`;
+- the endpoint's 422 mappings and the schema 422 for an unknown provider;
+- the option passed through by the router.
+
 `tests/test_streamlit_app.py`, with `AppTest` and the fake streams from `helpers.py`:
 
-- options: the default values; the selector lists only the provider's models; the chosen options reach the fake client (model in the request; system prompt without examples; no evaluation in the stored metrics); the prompt code block follows the toggle; the invalid-settings warning in the options section;
+- options: the default values; the provider selector with one and with two keys; the model list follows the provider and resets on change; an OpenAI estimation from an Anthropic-configured app; the chosen options reach the fake client (model in the request; system prompt without examples; no evaluation in the stored metrics); the prompt code block follows the toggle; the invalid-settings warning in the options section;
 - downloads: a button after the stream and after a rerun, with the expected file name; no button for failed turns; the comparison button disabled with no estimation, enabled otherwise;
 - clear history: empties turns, keeps options.
 
@@ -138,6 +173,7 @@ A fresh `Markdown` instance per call (or `md.reset()`), because instances keep s
 - **[Changing an option during a stream interrupts it]** → Inherent to Streamlit reruns. The turn is clearly marked as interrupted, and the README tells the user to set the options first.
 - **[Reports embed the full transcription, which may be confidential]** → The download is an explicit user action, the file never leaves the browser through the app, and the transcription is collapsed. The README says the report contains it.
 - **[A report built on every run for every estimation]** → Cheap at the expected sizes. If sessions grow large, cache per turn index in session state.
+- **[A per-request provider reaches a second paid account]** → Only when that provider's key is set in `.env`, which is an explicit opt-in. The API was already open to anyone who can reach it (key auth is a planned future change), and choosing a provider doesn't change that.
 - **[Python-Markdown deregistration names (`html_block`, `html`) could change]** → The safety tests fail if raw HTML ever renders, and the CSP still blocks scripts.
 - **[Download buttons in `AppTest` do not expose the file bytes]** → The content is tested on `app/report.py` directly. The page tests check file names, presence and the enabled state.
 
