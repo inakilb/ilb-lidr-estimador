@@ -30,6 +30,7 @@ app/
 ├── logging_config.py    # Logs estructurados (structlog): JSON o consola según APP_ENV
 ├── middleware.py        # X-Request-ID por petición y registro de errores inesperados
 ├── cors.py              # CORS configurable con CORS_ALLOWED_ORIGINS (desactivado por defecto)
+├── report.py            # Informes HTML de la interfaz de chat (solo los usa Streamlit)
 ├── routers/
 │   ├── __init__.py
 │   └── estimations.py   # POST /api/v1/estimate
@@ -99,26 +100,39 @@ Siempre responde 200. Si la configuración no es válida (por ejemplo, falta la 
 uv run streamlit run streamlit_app.py   # http://localhost:8501
 ```
 
-Streamlit está en el grupo de dependencias `ui`, que `uv sync` instala por defecto y que también está en `requirements.txt`. No hace falta arrancar el servidor FastAPI: la interfaz llama directamente al mismo servicio (`app/services/llm_service.py`), con el mismo system prompt y los mismos ejemplos que `POST /api/v1/estimate`.
+Streamlit (y `markdown`, para los informes HTML) está en el grupo de dependencias `ui`, que `uv sync` instala por defecto y que también está en `requirements.txt`. No hace falta arrancar el servidor FastAPI: la interfaz llama directamente al mismo servicio (`app/services/llm_service.py`), con el mismo system prompt y los mismos ejemplos que `POST /api/v1/estimate`.
 
 - **Un mensaje, una estimación, en _streaming_.** Cada mensaje que envías es una transcripción y recibe su propia estimación, que aparece en pantalla según el modelo la escribe (`st.write_stream`). El modelo no ve los mensajes anteriores. El historial solo se mantiene en pantalla mientras dure la sesión del navegador; al recargar la página empieza vacío.
 - **Validación.** Se aplican los mismos límites que en el endpoint: entre 50 y 50.000 caracteres, sin contar los espacios del principio y del final. Si el texto no los cumple, la interfaz lo dice y no llama al LLM.
-- **Configuración.** Las claves y el resto de variables se leen del `.env` a través de `app/config.py`, igual que en la API. No se usa `st.secrets`. Si cambias el `.env`, reinicia Streamlit. Si la configuración no es válida (por ejemplo, falta la API key), la página carga igualmente y el error se muestra al enviar la transcripción.
+- **Configuración.** Las claves y el resto de variables se leen del `.env` a través de `app/config.py`, igual que en la API. No se usa `st.secrets`. Si cambias el `.env`, reinicia Streamlit. Si la configuración no es válida (por ejemplo, falta la API key), la página carga igualmente, la sección «Opciones» del panel lateral muestra el problema y el error se repite al enviar la transcripción.
 - **Errores.** Los fallos del proveedor, las estimaciones incompletas y los problemas de configuración se muestran como un mensaje de error en el chat, sin trazas, y se puede seguir usando. Si el error es temporal, el mensaje indica que se puede reintentar. Si el fallo llega con parte del texto ya escrito, ese texto parcial se descarta (el mensaje lo indica) y en el historial solo queda el error, para no confundir una tabla a medias con un resultado.
-- **Mensaje nuevo durante una estimación.** Streamlit detiene la ejecución en curso y empieza otra al momento, en paralelo. La estimación interrumpida aparece en el historial con una nota que lo indica, y la ejecución anterior cierra el _streaming_ en cuanto Streamlit la detiene, para que el modelo deje de generar (y de facturar). Lo mismo ocurre si se recarga la página.
+- **Mensaje nuevo durante una estimación.** Streamlit detiene la ejecución en curso y empieza otra al momento, en paralelo. La estimación interrumpida aparece en el historial con una nota que lo indica, y la ejecución anterior cierra el _streaming_ en cuanto Streamlit la detiene, para que el modelo deje de generar (y de facturar). Lo mismo ocurre si se recarga la página, si cambias una opción del panel lateral o si pulsas «Limpiar historial».
 - **Logs.** Los eventos del servicio (`estimation_generated` con `streamed: true`, `estimation_evaluated`, `estimation_cancelled`…) se escriben en la terminal donde se ejecuta Streamlit, con el formato de `APP_ENV`. No llevan `request_id`, porque no pasan por el middleware de FastAPI.
 - **Uso local.** Cualquiera que acceda al puerto de Streamlit puede gastar tu API key. Úsala en local.
 
 **Panel lateral.** Muestra con qué trabaja el modelo y lo que ha costado la última estimación. No llama al LLM.
 
-| Sección            | Qué muestra                                                                                                                                                                                                                                                                                                               |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Última estimación  | Proveedor y modelo; **tokens de entrada** (el total que lee el modelo, desglosado en sin caché, leídos de caché y escritos en caché); **tokens de salida**; **tiempo de respuesta** de la llamada al LLM y tiempo hasta el primer fragmento; **coste** en USD; nota de la evaluación automática y comprobaciones fallidas |
-| Modelo configurado | Proveedor y modelo de `.env`, o el problema de configuración (sin mostrar valores)                                                                                                                                                                                                                                        |
-| System prompt      | El prompt exacto que se envía (`build_system_prompt()`), de solo lectura y con botón de copiar                                                                                                                                                                                                                            |
-| Contexto CAG       | Los 7 ejemplos de estimación inyectados en el prompt: la petición del cliente y la estimación de cada uno                                                                                                                                                                                                                 |
+| Sección           | Qué muestra                                                                                                                                                                                                                                                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Última estimación | Proveedor, modelo y opciones con las que se hizo; **tokens de entrada** (el total que lee el modelo, desglosado en sin caché, leídos de caché y escritos en caché); **tokens de salida**; **tiempo de respuesta** de la llamada al LLM y tiempo hasta el primer fragmento; **coste** en USD; nota de la evaluación automática y comprobaciones fallidas, o «sin evaluar» |
+| Opciones          | Las opciones del siguiente mensaje: **modelo** (los del catálogo del proveedor configurado; por defecto, el de `.env`), **usar los ejemplos** y **evaluar la estimación**. Si la configuración no es válida, el problema (sin mostrar valores)                                                                                                                           |
+| Sesión            | Descarga de la **comparativa** de todas las estimaciones de la sesión y el botón **Limpiar historial**                                                                                                                                                                                                                                                                   |
+| System prompt     | El prompt exacto que enviará el siguiente mensaje (`build_system_prompt()`, con o sin ejemplos según la opción), de solo lectura y con botón de copiar                                                                                                                                                                                                                   |
+| Contexto CAG      | Los 7 ejemplos de estimación inyectados en el prompt: la petición del cliente y la estimación de cada uno. Si la opción de ejemplos está desactivada, avisa de que no se envían                                                                                                                                                                                          |
 
 Las métricas se actualizan en cuanto termina el _streaming_. Si la última llamada falla o se interrumpe, el panel lo indica y sigue mostrando las de la estimación anterior. En la primera llamada se escriben en caché unos 6.700 tokens del prompt, y en las siguientes (durante 5 minutos) se leen de caché al 10 % del precio: se ve en el desglose de entrada. El coste de las llamadas fallidas no aparece en el panel, pero sí en los logs (`estimation_incomplete`).
+
+**Opciones.** Son las mismas opciones que acepta `POST /api/v1/estimate` (`model`, `use_examples`, `evaluate`) y se aplican al siguiente mensaje que envíes. Cámbialas antes de enviar la transcripción, no mientras se escribe una estimación: cambiar una opción vuelve a ejecutar la página y la estimación en curso se interrumpe. Para comparar, envía la misma transcripción varias veces con distintas opciones.
+
+**Informes HTML.** Cada estimación tiene un botón «Descargar informe», y la sección «Sesión» del panel lateral descarga una comparativa de todas las estimaciones de la sesión (los turnos con error, avisos o interrumpidos se excluyen y se cuentan).
+
+- **Informe de una estimación**: fecha, proveedor, modelo y opciones; las métricas (tokens con su desglose, coste, tiempos y evaluación); la estimación con sus tablas; y la transcripción, plegada. Nombre: `estimacion-20261201-153012-claude-haiku-4-5-con-ejemplos-evaluada.html` (fecha y hora del envío, modelo y opciones).
+- **Comparativa**: una tabla resumen con una fila por estimación (hora, transcripción, modelo, ejemplos, evaluación, tokens, coste, tiempo y nota) y, debajo, cada estimación completa. La columna «Transcripción» etiqueta cada texto distinto como T1, T2…: las filas con la misma etiqueta estiman exactamente el mismo texto con distintas opciones. Nombre: `comparativa-20261201-160000-3-estimaciones.html`.
+- **Privacidad**: el informe incluye la transcripción de la reunión; compártelo con cuidado. No incluye la API key ni el system prompt. Se genera en memoria y lo descarga el navegador: no se guarda nada en el servidor.
+- **Seguridad**: los informes son autocontenidos (estilos incluidos, sin recursos externos) y se abren sin conexión. Una Content-Security-Policy bloquea los scripts y las cargas remotas, la transcripción se muestra como texto, el HTML que pudiera escribir el modelo se muestra como texto (no se interpreta), los enlaces solo se conservan si son `http`, `https` o `mailto`, y las imágenes se sustituyen por su texto alternativo.
+- **Imprimir**: el navegador puede imprimir el informe o guardarlo como PDF. La transcripción sale plegada: despliégala antes de imprimir si la quieres en papel.
+
+**Limpiar historial.** Vacía la conversación, y con ella las métricas y la comparativa. Las opciones se mantienen.
 
 ## Docker
 
@@ -499,7 +513,7 @@ Se ha estimado `tienda-vinos.json` dos veces: con los 7 ejemplos en el prompt, c
 ## Tests y CI
 
 ```bash
-uv run pytest            # 371 tests, unos 8 segundos
+uv run pytest            # 402 tests, unos 9 segundos
 uv run ruff check .      # linter
 uv run ruff format .     # formatea el código (en CI se comprueba con --check)
 ```
@@ -591,4 +605,4 @@ El código se desarrolla con [OpenSpec](https://github.com/Fission-AI/OpenSpec):
 | Nivel 1  | Chat básico con Streamlit (`streamlit_app.py`)                    | Hecho     |
 | Nivel 2  | Respuesta en streaming                                            | Hecho     |
 | Nivel 3  | Panel lateral con el contexto CAG y métricas de la última llamada | Hecho     |
-| Extra    | Opciones en la interfaz e informe HTML para comparar estimaciones | Pendiente |
+| Extra    | Opciones en la interfaz e informe HTML para comparar estimaciones | Hecho     |

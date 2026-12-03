@@ -2,6 +2,8 @@
 
 import json
 import logging
+import re
+from datetime import datetime
 
 import anthropic
 import pytest
@@ -14,6 +16,7 @@ from app.schemas.estimation import MAX_TRANSCRIPTION_CHARS
 from app.services import llm_service
 from helpers import (
     FAKE_ANTHROPIC_KEY,
+    FAKE_OPENAI_KEY,
     REPO_ROOT,
     FakeAnthropicStream,
     anthropic_response,
@@ -428,10 +431,166 @@ def test_stored_metrics_summary(configured, fake_anthropic):
         "llm_duration_ms",
         "first_token_ms",
         "use_examples",
+        "evaluate",
+        "created_at",
         "score",
         "failed_checks",
     }
-    dumped = json.dumps(metrics)  # serialisable for the reports (change 4)
+    assert metrics["evaluate"] is True and metrics["use_examples"] is True
+    assert datetime.fromisoformat(metrics["created_at"]).tzinfo is not None
+    dumped = json.dumps(metrics)  # serialisable for the reports
     assert TRANSCRIPTION_1 not in dumped and ESTIMATION_1 not in dumped
     assert FAKE_ANTHROPIC_KEY not in dumped
     assert FAKE_ANTHROPIC_KEY not in sidebar_text(at)
+
+
+# --------------------------------------------------------------------------- options
+
+
+def test_option_defaults(configured):
+    at = run_app()
+    (model,) = at.sidebar.selectbox
+    assert model.label == "Modelo"
+    assert model.options == ["claude-haiku-4-5", "claude-haiku-5-5"]
+    assert model.value == "claude-haiku-4-5"
+    toggles = {t.label: t.value for t in at.sidebar.toggle}
+    assert toggles == {"Usar los ejemplos (CAG)": True, "Evaluar la estimación": True}
+
+
+def test_only_the_configured_providers_models(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_OPENAI_KEY)
+    at = run_app()
+    (model,) = at.sidebar.selectbox
+    assert model.options == ["gpt-4o-mini", "gpt-6-luna"]
+    assert FAKE_OPENAI_KEY not in sidebar_text(at)
+
+
+def test_options_reach_the_service(configured, fake_anthropic):
+    client = fake_anthropic(streamed(ESTIMATION_1))
+    at = run_app()
+    at.sidebar.selectbox[0].set_value("claude-haiku-5-5")
+    for toggle in at.sidebar.toggle:
+        toggle.set_value(False)
+    at.run()
+    at = submit(at, TRANSCRIPTION_1)
+
+    (call,) = client.calls
+    assert call["model"] == "claude-haiku-5-5"
+    assert call["system"][0]["text"] == llm_service.build_system_prompt(use_examples=False)
+    metrics = at.session_state["turns"][0]["reply"]["metrics"]
+    assert metrics["model"] == "claude-haiku-5-5"
+    assert metrics["use_examples"] is False
+    assert metrics["evaluate"] is False and metrics["score"] is None
+    text = sidebar_text(at)
+    assert "Sin ejemplos · Sin evaluar" in text
+    assert "Evaluación: sin evaluar" in text
+
+
+def test_prompt_follows_the_examples_option(configured):
+    at = run_app()
+    assert not at.sidebar.info[1:]  # only the "no estimation yet" note
+    at.sidebar.toggle[0].set_value(False).run()
+    (code,) = at.sidebar.code
+    assert code.value == llm_service.build_system_prompt(use_examples=False)
+    assert any("no se envían" in i.value for i in at.sidebar.info)
+    assert any(x.label.startswith("Ver el prompt, sin ejemplos") for x in at.sidebar.expander)
+
+
+def test_options_with_invalid_configuration(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")  # no OPENAI_API_KEY
+    at = run_app()
+    assert not at.sidebar.selectbox
+    assert "OPENAI_API_KEY" in at.sidebar.warning[0].value
+    assert len(at.sidebar.toggle) == 2
+
+
+# --------------------------------------------------------------------------- reports
+
+
+@pytest.fixture
+def downloads(monkeypatch):
+    """Record every st.download_button call of the app (AppTest does not expose the bytes)."""
+    calls: list[dict] = []
+    real = streamlit.download_button
+
+    def recording(label, data, *args, **kwargs):
+        calls.append({"label": label, "data": data, **kwargs})
+        return real(label, data, *args, **kwargs)
+
+    monkeypatch.setattr(streamlit, "download_button", recording)
+    return calls
+
+
+FILENAME = re.compile(r"estimacion-\d{8}-\d{6}-claude-haiku-4-5-con-ejemplos-evaluada\.html")
+
+
+def test_report_button_after_the_stream_and_after_a_rerun(configured, fake_anthropic, downloads):
+    fake_anthropic(streamed(ESTIMATION_1))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    # Shown in the run that streamed the estimation...
+    assert len(at.chat_message[1].get("download_button")) == 1
+    (report,) = [c for c in downloads if c["label"] == "Descargar informe"]
+    assert FILENAME.fullmatch(report["file_name"])
+    assert report["on_click"] == "ignore" and report["mime"] == "text/html"
+    assert ESTIMATION_1.splitlines()[0][3:] in report["data"]
+    assert "<details>" in report["data"]
+
+    # ...and when the conversation is redrawn.
+    downloads.clear()
+    at.run()
+    assert len(at.chat_message[1].get("download_button")) == 1
+    (report_again,) = [c for c in downloads if c["label"] == "Descargar informe"]
+    assert report_again["file_name"] == report["file_name"]
+
+
+def test_no_report_for_failed_turns(configured, fake_anthropic):
+    fake_anthropic(status_error(anthropic.APIStatusError, 400))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    at = submit(at, "demasiado corta")
+    assert not [b for m in at.chat_message for b in m.get("download_button")]
+
+
+def comparison_button(at: AppTest):
+    (button,) = [b for b in at.sidebar.get("download_button") if b.label == "Descargar comparativa"]
+    return button
+
+
+def test_comparison_disabled_with_no_estimation(configured):
+    at = run_app()
+    assert comparison_button(at).proto.disabled
+    assert at.sidebar.button(key="clear-history").disabled
+
+
+def test_comparison_of_the_session(configured, fake_anthropic, downloads):
+    client = fake_anthropic(streamed(ESTIMATION_1))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    client.result = status_error(anthropic.APIStatusError, 400)
+    at = submit(at, TRANSCRIPTION_2)
+    client.result = streamed(ESTIMATION_2)
+    at = submit(at, TRANSCRIPTION_1)
+
+    assert not comparison_button(at).proto.disabled
+    comparison = [c for c in downloads if c["label"] == "Descargar comparativa"][-1]
+    assert re.fullmatch(r"comparativa-\d{8}-\d{6}-2-estimaciones\.html", comparison["file_name"])
+    html = comparison["data"]
+    assert html.count('href="#estimacion-') == 2
+    assert "1 turno sin estimación excluido" in html
+    assert "2 estimaciones en la sesión" in sidebar_text(at)
+
+
+def test_clear_history_keeps_the_options(configured, fake_anthropic):
+    fake_anthropic(streamed(ESTIMATION_1))
+    at = run_app()
+    at.sidebar.toggle[1].set_value(False).run()
+    at = submit(at, TRANSCRIPTION_1)
+    assert len(at.chat_message) == 2
+
+    at.sidebar.button(key="clear-history").click().run()
+    assert not at.exception, at.exception
+    assert len(at.chat_message) == 0
+    assert at.session_state["turns"] == []
+    assert "Todavía no hay ninguna estimación" in sidebar_text(at)
+    assert comparison_button(at).proto.disabled
+    assert at.sidebar.toggle[1].value is False
+    assert at.sidebar.selectbox[0].value == "claude-haiku-4-5"

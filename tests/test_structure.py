@@ -103,11 +103,13 @@ def test_declared_dependencies():
     assert runtime & {"openai", "anthropic"}, "no LLM SDK declared"
 
     # The chat UI: group `ui`, installed by default (uv sync, requirements.txt), not in the image.
-    assert "streamlit" in _names(pyproject["dependency-groups"]["ui"])
-    assert "streamlit" not in runtime
+    ui = _names(pyproject["dependency-groups"]["ui"])
+    assert {"streamlit", "markdown"} <= ui, f"missing ui dependencies: {ui}"
+    assert not {"streamlit", "markdown"} & runtime
     assert "ui" in pyproject["tool"]["uv"]["default-groups"]
 
 
 def test_requirements_txt_includes_the_ui():
     lines = (REPO_ROOT / "requirements.txt").read_text().splitlines()
-    assert any(line.startswith("streamlit==") for line in lines)
+    for package in ("streamlit", "markdown"):
+        assert any(line.startswith(f"{package}==") for line in lines), package

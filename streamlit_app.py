@@ -9,18 +9,31 @@ the LLM: `st.session_state` only keeps the conversation on screen. Keys come fro
 through `app.config.get_settings()`, as for the API.
 
 The sidebar shows the metrics of the latest estimation (stored with each reply as
-`reply["metrics"]`), the configured model, the system prompt and the CAG examples.
+`reply["metrics"]`), the request options (model, examples, evaluation) used for the next
+message, the session section (comparison report, clear history), the system prompt and the CAG
+examples. Each estimation can be downloaded as an HTML report (`app.report`), built in memory:
+nothing is stored on the server.
 """
 
 from collections.abc import Iterator
+from datetime import datetime
 from typing import Any
 
 import streamlit as st
 from pydantic import ValidationError
 
+from app import model_catalog
 from app.config import Settings, describe_config_error, get_settings
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.logging_config import configure_logging, get_logger
+from app.report import (
+    ReportEntry,
+    comparison_filename,
+    comparison_report,
+    es_number,
+    estimation_filename,
+    estimation_report,
+)
 from app.schemas.estimation import (
     MAX_TRANSCRIPTION_CHARS,
     MIN_TRANSCRIPTION_CHARS,
@@ -56,6 +69,7 @@ INTERRUPTED = (
     "Estimación interrumpida: se envió otro mensaje (o se recargó la página) antes de que "
     "terminara. Vuelve a enviar la transcripción si la necesitas."
 )
+EXAMPLES_NOT_SENT = "Con las opciones actuales, los ejemplos no se envían al modelo."
 
 # An assistant reply: {"role": "assistant", "kind": ..., "content": str}, plus "metrics"
 # (see `estimation_metrics`) on estimations; kind: "estimation", "invalid" (warning), "error".
@@ -63,20 +77,19 @@ Message = dict[str, Any]
 # A conversation turn: {"transcription": str, "reply": Message | None}. `reply` stays None
 # while the turn is being answered, and is set by the run that answers it, whenever it ends.
 Turn = dict[str, Any]
+# The request options chosen in the sidebar: {"model": str | None, "use_examples": bool,
+# "evaluate": bool}; model is None when the settings are invalid (the call then fails anyway).
+Options = dict[str, Any]
+DEFAULT_OPTIONS: Options = {"model": None, "use_examples": True, "evaluate": True}
 
 
 # --------------------------------------------------------------------------- logic
 
 
-def _es_number(value: float, decimals: int = 0) -> str:
-    """Spanish number format: 6847 -> '6.847', 0.012906 (4) -> '0,0129', 8776.5/1000 (1) -> '8,8'."""
-    text = f"{value:,.{decimals}f}"
-    return text.replace(",", "\0").replace(".", ",").replace("\0", ".")
-
-
-def estimation_metrics(result: EstimationResult) -> dict[str, Any]:
+def estimation_metrics(result: EstimationResult, created_at: datetime) -> dict[str, Any]:
     """The summary of a call stored with its reply: what the sidebar shows and the reports
-    reuse. Plain values only (JSON-serialisable); no transcription, estimation text or key."""
+    reuse. Plain values only (JSON-serialisable); no transcription, estimation text or key.
+    `created_at` is when the message was sent (local time, with offset)."""
     evaluation = result.evaluation
     return {
         "provider": result.provider,
@@ -89,9 +102,33 @@ def estimation_metrics(result: EstimationResult) -> dict[str, Any]:
         "llm_duration_ms": result.llm_duration_ms,
         "first_token_ms": result.first_token_ms,
         "use_examples": result.use_examples,
+        # The service attaches an evaluation exactly when the request asked for one.
+        "evaluate": evaluation is not None,
+        "created_at": created_at.isoformat(timespec="seconds"),
         "score": evaluation.score if evaluation else None,
         "failed_checks": list(evaluation.failed) if evaluation else None,
     }
+
+
+def model_choices(settings: Settings) -> list[str]:
+    """The models offered in the sidebar: the configured one first (even if it is not in the
+    catalog), then the other catalog models of the configured provider."""
+    catalog = sorted(
+        name
+        for name, info in model_catalog.MODELS.items()
+        if info.provider == settings.llm_provider
+    )
+    return [settings.llm_model, *(name for name in catalog if name != settings.llm_model)]
+
+
+def report_entries(turns: list[Turn]) -> tuple[list[ReportEntry], int]:
+    """The turns that produced an estimation, as report entries, and how many did not."""
+    entries = []
+    for turn in turns:
+        reply = turn["reply"]
+        if reply and reply.get("metrics"):
+            entries.append(ReportEntry(turn["transcription"], reply["content"], reply["metrics"]))
+    return entries, len(turns) - len(entries)
 
 
 def latest_metrics(turns: list[Turn]) -> tuple[dict[str, Any] | None, bool]:
@@ -112,8 +149,8 @@ def validate_transcription(text: str) -> str | None:
         if len(text) > MAX_TRANSCRIPTION_CHARS:
             return (
                 f"La transcripción es demasiado larga: el máximo son "
-                f"{_es_number(MAX_TRANSCRIPTION_CHARS)} caracteres y tiene "
-                f"{_es_number(len(text))}."
+                f"{es_number(MAX_TRANSCRIPTION_CHARS)} caracteres y tiene "
+                f"{es_number(len(text))}."
             )
         return (
             f"La transcripción debe tener al menos {MIN_TRANSCRIPTION_CHARS} caracteres "
@@ -153,8 +190,11 @@ def _load_settings() -> Settings:
     return settings
 
 
-def stream_reply(text: str) -> Message:
-    """Stream the estimation of one transcription into the current assistant message.
+def stream_reply(
+    text: str, options: Options | None = None, created_at: datetime | None = None
+) -> Message:
+    """Stream the estimation of one transcription, with the sidebar options, into the current
+    assistant message.
 
     Returns the message to store: the final estimation, or the error (partial text, if any,
     is discarded). The stream is always closed when this returns or is interrupted (a new
@@ -176,9 +216,17 @@ def stream_reply(text: str) -> Message:
             shown.append(delta)
             yield delta
 
+    options = {**DEFAULT_OPTIONS, **(options or {})}
+    created_at = created_at or datetime.now().astimezone()
     stream: EstimationStream | None = None
     try:
-        stream = stream_estimation(text, settings)
+        stream = stream_estimation(
+            text,
+            settings,
+            model=options["model"],
+            use_examples=options["use_examples"],
+            evaluate=options["evaluate"],
+        )
         st.write_stream(deltas(stream))
     except LLMServiceError as e:
         # The service has already logged the details of the call.
@@ -193,7 +241,10 @@ def stream_reply(text: str) -> Message:
             stream.close()
     result = stream.result
     assert result is not None  # the iteration ended normally
-    return {**_assistant("estimation", result.estimation), "metrics": estimation_metrics(result)}
+    return {
+        **_assistant("estimation", result.estimation),
+        "metrics": estimation_metrics(result, created_at),
+    }
 
 
 def _assistant(kind: str, content: str) -> Message:
@@ -203,7 +254,21 @@ def _assistant(kind: str, content: str) -> Message:
 # --------------------------------------------------------------------------- page
 
 
-def _render_reply(message: Message) -> None:
+def _report_button(transcription: str, reply: Message, index: int) -> None:
+    """The download button of one estimation's HTML report (built now, in memory)."""
+    entry = ReportEntry(transcription, reply["content"], reply["metrics"])
+    st.download_button(
+        "Descargar informe",
+        data=estimation_report(entry),
+        file_name=estimation_filename(reply["metrics"]),
+        mime="text/html",
+        key=f"report-{index}",
+        on_click="ignore",
+        icon=":material/download:",
+    )
+
+
+def _render_reply(message: Message, transcription: str | None = None, index: int = 0) -> None:
     with st.chat_message("assistant"):
         if message["kind"] == "error":
             st.error(message["content"])
@@ -211,16 +276,24 @@ def _render_reply(message: Message) -> None:
             st.warning(message["content"])
         else:
             st.markdown(message["content"])
+            if transcription is not None and message.get("metrics"):
+                _report_button(transcription, message, index)
 
 
-def _render_turn(turn: Turn) -> None:
+def _render_turn(turn: Turn, index: int) -> None:
     """Redraw a past turn. A turn with no reply was interrupted: with Streamlit's fast reruns,
     a new message stops the old run, which only stops at its next Streamlit call, in its own
     thread, while this new run is already drawing the history. So the note is shown here
     rather than left to the old run (which still records a reply when it stops)."""
     with st.chat_message("user"):
         st.markdown(turn["transcription"])
-    _render_reply(turn["reply"] or _assistant("invalid", INTERRUPTED))
+    _render_reply(turn["reply"] or _assistant("invalid", INTERRUPTED), turn["transcription"], index)
+
+
+def _options_caption(metrics: dict[str, Any]) -> str:
+    examples = "Con ejemplos" if metrics.get("use_examples", True) else "Sin ejemplos"
+    evaluated = metrics.get("evaluate", metrics.get("score") is not None)
+    return f"{examples} · {'Evaluada' if evaluated else 'Sin evaluar'}"
 
 
 def render_metrics(box: Any, turns: list[Turn]) -> None:
@@ -233,32 +306,74 @@ def render_metrics(box: Any, turns: list[Turn]) -> None:
             return
         if latest_failed:
             st.caption(LATEST_FAILED)
-        st.caption(f"{metrics['provider']} · `{metrics['model']}`")
+        st.caption(f"{metrics['provider']} · `{metrics['model']}` · {_options_caption(metrics)}")
         total_input = (
             metrics["input_tokens"]
             + metrics["cache_read_input_tokens"]
             + metrics["cache_creation_input_tokens"]
         )
         left, right = st.columns(2)
-        left.metric("Tokens de entrada", _es_number(total_input))
-        right.metric("Tokens de salida", _es_number(metrics["output_tokens"]))
+        left.metric("Tokens de entrada", es_number(total_input))
+        right.metric("Tokens de salida", es_number(metrics["output_tokens"]))
         duration = metrics["llm_duration_ms"]
         left.metric(
-            "Tiempo de respuesta", f"{_es_number(duration / 1000, 1)} s" if duration else "—"
+            "Tiempo de respuesta", f"{es_number(duration / 1000, 1)} s" if duration else "—"
         )
         cost = metrics["estimated_cost_usd"]
-        right.metric("Coste", f"{_es_number(cost, 4)} $" if cost is not None else "—")
+        right.metric("Coste", f"{es_number(cost, 4)} $" if cost is not None else "—")
         st.caption(
-            f"Entrada: {_es_number(metrics['input_tokens'])} sin caché · "
-            f"{_es_number(metrics['cache_read_input_tokens'])} de caché · "
-            f"{_es_number(metrics['cache_creation_input_tokens'])} escritos en caché"
+            f"Entrada: {es_number(metrics['input_tokens'])} sin caché · "
+            f"{es_number(metrics['cache_read_input_tokens'])} de caché · "
+            f"{es_number(metrics['cache_creation_input_tokens'])} escritos en caché"
         )
         if metrics["first_token_ms"] is not None:
-            st.caption(f"Primer fragmento: {_es_number(metrics['first_token_ms'] / 1000, 1)} s")
+            st.caption(f"Primer fragmento: {es_number(metrics['first_token_ms'] / 1000, 1)} s")
         if metrics["score"] is not None:
             failed = metrics["failed_checks"]
             detail = f" (falla: {', '.join(failed)})" if failed else ""
-            st.caption(f"Evaluación: {_es_number(metrics['score'], 2)}{detail}")
+            st.caption(f"Evaluación: {es_number(metrics['score'], 2)}{detail}")
+        elif not metrics.get("evaluate", False):
+            st.caption("Evaluación: sin evaluar")
+
+
+def render_options() -> Options:
+    """The "Opciones" sidebar section: model, examples and evaluation for the next message.
+
+    The widgets are keyed, so their values live in `st.session_state` across reruns. Changing
+    one reruns the script, which (like a new message) interrupts an estimation in progress.
+    """
+    st.session_state.setdefault("opt_use_examples", True)
+    st.session_state.setdefault("opt_evaluate", True)
+    model = None
+    with st.sidebar:
+        st.subheader("Opciones")
+        try:
+            settings = _load_settings()
+        except ValidationError as e:
+            st.warning(f"Configuración no válida (revisa `.env`): {describe_config_error(e)}")
+        else:
+            choices = model_choices(settings)
+            if st.session_state.get("opt_model") not in choices:
+                st.session_state.opt_model = settings.llm_model
+            model = st.selectbox(
+                "Modelo",
+                choices,
+                key="opt_model",
+                help="Modelos del catálogo del proveedor configurado (`LLM_PROVIDER`).",
+            )
+            st.caption(f"{settings.llm_provider} · configurado en `.env`: `{settings.llm_model}`")
+        use_examples = st.toggle(
+            "Usar los ejemplos (CAG)",
+            key="opt_use_examples",
+            help="Sin ellos, el system prompt solo lleva las instrucciones y el formato.",
+        )
+        evaluate = st.toggle(
+            "Evaluar la estimación",
+            key="opt_evaluate",
+            help="Comprobaciones automáticas del texto (secciones, tabla, totales…); sin LLM.",
+        )
+        st.caption("Se aplican al siguiente mensaje. Cámbialas antes de enviar, no durante.")
+    return {"model": model, "use_examples": use_examples, "evaluate": evaluate}
 
 
 def _example_title(summary: str, limit: int = 60) -> str:
@@ -266,41 +381,77 @@ def _example_title(summary: str, limit: int = 60) -> str:
     return first if len(first) <= limit else first[: limit - 1].rstrip() + "…"
 
 
-def render_context() -> None:
-    """The static sidebar sections: configured model, system prompt and CAG examples."""
+def render_context(use_examples: bool = True) -> None:
+    """The static sidebar sections: the system prompt the next message will send (it follows
+    the examples option) and the CAG examples."""
     with st.sidebar:
-        st.subheader("Modelo configurado")
-        try:
-            settings = _load_settings()
-        except ValidationError as e:
-            st.warning(f"Configuración no válida (revisa `.env`): {describe_config_error(e)}")
-        else:
-            st.caption(f"{settings.llm_provider} · `{settings.llm_model}`")
-
-        prompt = build_system_prompt()
+        prompt = build_system_prompt(use_examples)
         st.subheader("System prompt")
-        with st.expander(f"Ver el prompt ({_es_number(len(prompt))} caracteres)"):
+        variant = "con ejemplos" if use_examples else "sin ejemplos"
+        with st.expander(f"Ver el prompt, {variant} ({es_number(len(prompt))} caracteres)"):
             st.code(prompt, language=None, wrap_lines=True, height=400)
 
         st.subheader(f"Contexto CAG ({len(ESTIMATION_EXAMPLES)} ejemplos)")
+        if not use_examples:
+            st.info(EXAMPLES_NOT_SENT)
         for index, example in enumerate(ESTIMATION_EXAMPLES, start=1):
             with st.expander(f"{index}. {_example_title(example['meeting_summary'])}"):
                 st.caption(example["meeting_summary"])
                 st.markdown(example["estimation"])
 
 
-def _chat() -> None:
+def _clear_history() -> None:
+    """Callback of "Limpiar historial": runs before the next run, which draws the empty chat.
+    The options (`opt_*` keys) are kept."""
+    st.session_state.turns = []
+
+
+def render_session(box: Any, turns: list[Turn]) -> None:
+    """Fill the "Sesión" box: the comparison report of every estimation and the clear button."""
+    with box:
+        st.subheader("Sesión")
+        entries, skipped = report_entries(turns)
+        generated_at = datetime.now()
+        st.download_button(
+            "Descargar comparativa",
+            data=comparison_report(entries, skipped=skipped, generated_at=generated_at)
+            if entries
+            else "",
+            file_name=comparison_filename(len(entries), generated_at),
+            mime="text/html",
+            key="comparison-report",
+            on_click="ignore",
+            disabled=not entries,
+            icon=":material/download:",
+        )
+        count = len(entries)
+        st.caption(
+            f"{count} {'estimación' if count == 1 else 'estimaciones'} en la sesión. "
+            "Los informes se descargan en el navegador: no se guarda nada en el servidor."
+        )
+        st.button(
+            "Limpiar historial",
+            key="clear-history",
+            on_click=_clear_history,
+            disabled=not turns,
+            icon=":material/delete:",
+        )
+
+
+def _chat(options: Options | None = None) -> None:
     """The conversation: redraw the turns, then answer a new transcription if there is one."""
     if "turns" not in st.session_state:
         st.session_state.turns = []
-    for turn in st.session_state.turns:
-        _render_turn(turn)
+    for index, turn in enumerate(st.session_state.turns):
+        _render_turn(turn, index)
 
     text = st.chat_input(INPUT_PLACEHOLDER)
     if not text:
         return
 
+    created_at = datetime.now().astimezone()
     turn: Turn = {"transcription": text, "reply": None}
+    index = len(st.session_state.turns)
     st.session_state.turns.append(turn)
     with st.chat_message("user"):
         st.markdown(text)
@@ -314,7 +465,9 @@ def _chat() -> None:
     reply = None
     try:
         with st.chat_message("assistant"):
-            reply = stream_reply(text)
+            reply = stream_reply(text, options, created_at)
+            if reply.get("metrics"):
+                _report_button(text, reply, index)
     finally:
         # Interrupted (Streamlit raises inside st.write_stream): record the note on this turn.
         turn["reply"] = reply or _assistant("invalid", INTERRUPTED)
@@ -325,13 +478,16 @@ def main() -> None:
     st.title(TITLE)
     st.caption(DESCRIPTION)
 
-    # The metrics box comes first in the sidebar but is filled last, after the stream, so it
-    # shows the estimation just made. When Streamlit stops this run (a new message), the
-    # exception skips the fill: the new run redraws everything.
+    # The metrics and session boxes come early in the sidebar but are filled last, after the
+    # stream, so they include the estimation just made. When Streamlit stops this run (a new
+    # message or a widget change), the exception skips the fill: the new run redraws everything.
     metrics_box = st.sidebar.container()
-    render_context()
-    _chat()
+    options = render_options()
+    session_box = st.sidebar.container()
+    render_context(options["use_examples"])
+    _chat(options)
     render_metrics(metrics_box, st.session_state.turns)
+    render_session(session_box, st.session_state.turns)
 
 
 main()
