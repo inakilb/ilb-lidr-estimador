@@ -8,6 +8,7 @@ in `app.schemas.estimation`.
 Service errors are mapped to HTTP status codes:
 
 - `UnsupportedModelError` -> 422
+- `ProviderNotConfiguredError` -> 422
 - `UnsupportedProviderError` -> 501
 - `LLMUpstreamError` (retryable) -> 503 with `Retry-After`
 - `LLMUpstreamError` (not retryable) -> 502
@@ -25,6 +26,7 @@ from app.services.llm_service import (
     IncompleteEstimationError,
     LLMServiceError,
     LLMUpstreamError,
+    ProviderNotConfiguredError,
     UnsupportedModelError,
     UnsupportedProviderError,
     generate_estimation,
@@ -60,7 +62,7 @@ def settings_dependency() -> Settings:
 def _to_http_exception(error: LLMServiceError) -> HTTPException:
     """Translate a service error into the HTTP error the client receives."""
     headers = None
-    if isinstance(error, UnsupportedModelError):
+    if isinstance(error, (UnsupportedModelError, ProviderNotConfiguredError)):
         status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
     elif isinstance(error, UnsupportedProviderError):
         status_code = status.HTTP_501_NOT_IMPLEMENTED
@@ -118,6 +120,7 @@ def estimate(
             settings,
             use_examples=request.use_examples,
             evaluate=request.evaluate,
+            provider=request.provider,
             model=request.model,
         )
     except LLMServiceError as e:

@@ -135,6 +135,10 @@ class UnsupportedModelError(LLMServiceError):
     """The requested model is not in the catalog or belongs to another provider."""
 
 
+class ProviderNotConfiguredError(LLMServiceError):
+    """The requested provider is implemented, but its API key is not configured."""
+
+
 class LLMUpstreamError(LLMServiceError):
     """The LLM API or the connection to it failed."""
 
@@ -863,39 +867,75 @@ PROVIDERS: dict[str, Provider] = {
 }
 
 
-def _resolve_settings(settings: Settings, model: str | None) -> Settings:
-    """Apply a per-request model override: catalog model of the configured provider only."""
-    if not model:
+def _api_key_var(provider: str) -> str:
+    return f"{provider.upper()}_API_KEY"
+
+
+def _has_api_key(settings: Settings, provider: str) -> bool:
+    return getattr(settings, f"{provider}_api_key", None) is not None
+
+
+def available_providers(settings: Settings) -> list[str]:
+    """The registered providers whose API key is configured, the configured provider first."""
+    names = [settings.llm_provider, *(p for p in PROVIDERS if p != settings.llm_provider)]
+    return [p for p in names if p in PROVIDERS and _has_api_key(settings, p)]
+
+
+def default_model(settings: Settings, provider: str) -> str:
+    """The model used for `provider` when the request sets none: LLM_MODEL for the configured
+    provider, the catalog default for any other."""
+    if provider == settings.llm_provider and settings.llm_model:
+        return settings.llm_model
+    return model_catalog.DEFAULT_MODELS[provider]
+
+
+def _resolve_settings(settings: Settings, provider_name: str, model: str | None) -> Settings:
+    """The settings for one request: the effective provider (its key must be configured) and
+    model (a catalog model of that provider when given, else the provider's default)."""
+    if not _has_api_key(settings, provider_name):
+        available = available_providers(settings)
+        raise ProviderNotConfiguredError(
+            f"Provider '{provider_name}' is not available: {_api_key_var(provider_name)} is not "
+            f"set; available providers: {', '.join(available) or 'none'}."
+        )
+    if model:
+        info = model_catalog.MODELS.get(model)
+        if info is None or info.provider != provider_name:
+            allowed = sorted(
+                m for m, i in model_catalog.MODELS.items() if i.provider == provider_name
+            )
+            reason = (
+                "is not in the model catalog"
+                if info is None
+                else f"belongs to the {info.provider} provider"
+            )
+            raise UnsupportedModelError(
+                f"Model '{model}' {reason}; for the {provider_name} provider the allowed "
+                f"models are: {', '.join(allowed)}."
+            )
+    if provider_name == settings.llm_provider and not model:
         return settings
-    info = model_catalog.MODELS.get(model)
-    if info is None or info.provider != settings.llm_provider:
-        allowed = sorted(
-            m for m, i in model_catalog.MODELS.items() if i.provider == settings.llm_provider
-        )
-        reason = (
-            "is not in the model catalog"
-            if info is None
-            else f"belongs to the {info.provider} provider"
-        )
-        raise UnsupportedModelError(
-            f"Model '{model}' {reason}; with LLM_PROVIDER={settings.llm_provider} the allowed "
-            f"models are: {', '.join(allowed)}."
-        )
-    return settings.model_copy(update={"llm_model": model})
+    return settings.model_copy(
+        update={
+            "llm_provider": provider_name,
+            "llm_model": model or default_model(settings, provider_name),
+        }
+    )
 
 
 def _prepare(
-    transcription: str, settings: Settings | None, model: str | None
+    transcription: str, settings: Settings | None, provider: str | None, model: str | None
 ) -> tuple[Settings, Provider]:
     """Checks shared by both entry points, done before any client is created."""
     settings = settings or get_settings()
     build_user_message(transcription)  # validate before choosing a provider
-    provider = PROVIDERS.get(settings.llm_provider)
-    if provider is None:
+    name = provider or settings.llm_provider
+    implementation = PROVIDERS.get(name)
+    if implementation is None:
         raise UnsupportedProviderError(
-            f"LLM provider '{settings.llm_provider}' is not implemented; available: {', '.join(PROVIDERS)}."
+            f"LLM provider '{name}' is not implemented; available: {', '.join(PROVIDERS)}."
         )
-    return _resolve_settings(settings, model), provider
+    return _resolve_settings(settings, name, model), implementation
 
 
 def generate_estimation(
@@ -904,23 +944,28 @@ def generate_estimation(
     *,
     use_examples: bool = True,
     evaluate: bool = True,
+    provider: str | None = None,
     model: str | None = None,
 ) -> EstimationResult:
     """Generate a software estimation for a meeting transcription.
 
     Request options: `use_examples=False` sends the system prompt without the CAG examples,
-    `evaluate=False` skips the automatic evaluation, and `model` overrides `LLM_MODEL` with
-    a catalog model of the configured provider.
+    `evaluate=False` skips the automatic evaluation, `provider` overrides `LLM_PROVIDER` (its
+    API key must be configured), and `model` overrides the provider's default model
+    (`LLM_MODEL` for the configured provider) with a catalog model of that provider.
 
     Raises:
         ValueError: the transcription is empty.
-        UnsupportedModelError: `model` is not a catalog model of the configured provider.
-        UnsupportedProviderError: the configured provider is not implemented yet.
+        UnsupportedModelError: `model` is not a catalog model of the request's provider.
+        ProviderNotConfiguredError: the request's provider has no API key configured.
+        UnsupportedProviderError: the request's provider is not implemented yet.
         LLMUpstreamError: the LLM API failed (see `retryable`).
         IncompleteEstimationError: the model returned no usable estimation.
     """
-    settings, provider = _prepare(transcription, settings, model)
-    return provider.generate(transcription, settings, use_examples=use_examples, evaluate=evaluate)
+    settings, implementation = _prepare(transcription, settings, provider, model)
+    return implementation.generate(
+        transcription, settings, use_examples=use_examples, evaluate=evaluate
+    )
 
 
 def stream_estimation(
@@ -929,6 +974,7 @@ def stream_estimation(
     *,
     use_examples: bool = True,
     evaluate: bool = True,
+    provider: str | None = None,
     model: str | None = None,
 ) -> EstimationStream:
     """Stream a software estimation: same arguments, request and result as
@@ -939,14 +985,15 @@ def stream_estimation(
 
     Raises:
         ValueError: the transcription is empty.
-        UnsupportedModelError: `model` is not a catalog model of the configured provider.
-        UnsupportedProviderError: the configured provider is not implemented yet.
+        UnsupportedModelError: `model` is not a catalog model of the request's provider.
+        ProviderNotConfiguredError: the request's provider has no API key configured.
+        UnsupportedProviderError: the request's provider is not implemented yet.
 
     Raised while iterating the returned `EstimationStream`:
         LLMUpstreamError: the LLM API failed, when opening or partway (see `retryable`).
         IncompleteEstimationError: the model returned no usable estimation.
     """
-    settings, provider = _prepare(transcription, settings, model)
+    settings, implementation = _prepare(transcription, settings, provider, model)
     return EstimationStream(
-        provider.stream(transcription, settings, use_examples=use_examples, evaluate=evaluate)
+        implementation.stream(transcription, settings, use_examples=use_examples, evaluate=evaluate)
     )

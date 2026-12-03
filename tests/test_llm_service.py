@@ -7,6 +7,7 @@ import anthropic
 import httpx2
 import openai
 import pytest
+from pydantic import SecretStr
 
 import app.services.llm_service as svc
 from app.context.examples import ESTIMATION_EXAMPLES
@@ -443,6 +444,79 @@ def test_disallowed_model_rejected_without_calls(fake_anthropic, model, reason):
         svc.generate_estimation(TRANSCRIPTION, make_settings(), model=model)
     assert client.calls == []
     assert reason in str(exc.value) and "claude-haiku-4-5, claude-haiku-5-5" in str(exc.value)
+
+
+def both_keys(**overrides) -> svc.Settings:
+    """Anthropic configured, with the OpenAI key set too."""
+    return make_settings(openai_api_key=SecretStr(FAKE_OPENAI_KEY), **overrides)
+
+
+def test_provider_override_uses_its_default_model(fake_anthropic, fake_openai):
+    anthropic_client, openai_client = fake_anthropic(), fake_openai()
+    result = svc.generate_estimation(TRANSCRIPTION, both_keys(), provider="openai")
+    assert anthropic_client.calls == []
+    assert openai_client.calls[0]["model"] == "gpt-4o-mini"
+    assert result.provider == "openai" and result.model == "gpt-4o-mini"
+
+
+def test_provider_override_with_a_model(fake_openai):
+    client = fake_openai()
+    svc.generate_estimation(TRANSCRIPTION, both_keys(), provider="openai", model="gpt-6-luna")
+    call = client.calls[0]
+    assert call["model"] == "gpt-6-luna" and call["reasoning_effort"] == "low"
+
+
+def test_configured_provider_keeps_llm_model(fake_anthropic):
+    client = fake_anthropic()
+    settings = both_keys(llm_model="claude-haiku-5-5")
+    svc.generate_estimation(TRANSCRIPTION, settings, provider="anthropic")
+    assert client.calls[0]["model"] == "claude-haiku-5-5"
+
+
+def test_other_provider_ignores_llm_model(fake_openai):
+    client = fake_openai()
+    settings = both_keys(llm_model="claude-haiku-5-5")
+    svc.generate_estimation(TRANSCRIPTION, settings, provider="openai")
+    assert client.calls[0]["model"] == "gpt-4o-mini"
+
+
+def test_model_checked_against_the_requested_provider(fake_openai):
+    client = fake_openai()
+    with pytest.raises(svc.UnsupportedModelError) as exc:
+        svc.generate_estimation(
+            TRANSCRIPTION, both_keys(), provider="openai", model="claude-haiku-4-5"
+        )
+    assert client.calls == []
+    assert "belongs to the anthropic provider" in str(exc.value)
+    assert "gpt-4o-mini, gpt-6-luna" in str(exc.value)
+
+
+@pytest.mark.parametrize("mode", ["generate", "stream"])
+def test_provider_without_a_key_rejected_without_calls(fake_anthropic, fake_openai, mode):
+    anthropic_client, openai_client = fake_anthropic(), fake_openai()
+    call = svc.generate_estimation if mode == "generate" else svc.stream_estimation
+    with pytest.raises(svc.ProviderNotConfiguredError) as exc:
+        call(TRANSCRIPTION, make_settings(), provider="openai")
+    message = str(exc.value)
+    assert "OPENAI_API_KEY" in message and "available providers: anthropic" in message
+    assert FAKE_ANTHROPIC_KEY not in message
+    assert anthropic_client.calls == [] and openai_client.calls == []
+
+
+def test_stream_with_a_provider_override(fake_openai):
+    fake_openai(FakeOpenAIStream(openai_chunks(DELTAS)))
+    stream = svc.stream_estimation(TRANSCRIPTION, both_keys(), provider="openai")
+    assert "".join(stream) == "".join(DELTAS)
+    assert stream.result.provider == "openai" and stream.result.model == "gpt-4o-mini"
+
+
+def test_available_providers():
+    assert svc.available_providers(make_settings()) == ["anthropic"]
+    assert svc.available_providers(both_keys()) == ["anthropic", "openai"]
+    openai_first = make_openai_settings(anthropic_api_key=SecretStr(FAKE_ANTHROPIC_KEY))
+    assert svc.available_providers(openai_first) == ["openai", "anthropic"]
+    only_openai = make_openai_settings(anthropic_api_key=None)
+    assert svc.available_providers(only_openai) == ["openai"]
 
 
 def test_evaluate_false_skips_the_evaluation(fake_anthropic, monkeypatch):

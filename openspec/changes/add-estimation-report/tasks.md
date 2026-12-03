@@ -44,14 +44,14 @@
 
 ## 8. Provider per request (service and API)
 
-- [ ] 8.1 `ProviderNotConfiguredError(LLMServiceError)`; `available_providers(settings)`; `_prepare()` / `_resolve_settings()` take `provider`: effective provider, key check, default model per provider (`LLM_MODEL` for the configured one, `DEFAULT_MODELS` for the other), model checked against that provider; `generate_estimation()` and `stream_estimation()` accept `provider`
-- [ ] 8.2 `EstimationRequest.provider: LLMProvider | None` with description; `model` description updated; router passes `provider` and maps `ProviderNotConfiguredError` to 422 (module docstring and OpenAPI responses updated)
-- [ ] 8.3 Tests: service (override in both modes, default model per provider, mismatched model, missing key with no call and no value in the message, available providers order); endpoint (`provider` passed through, 422 for missing key, schema 422 for an unknown provider, OpenAPI lists `provider`)
+- [x] 8.1 `ProviderNotConfiguredError(LLMServiceError)`; `available_providers(settings)`; `_prepare()` / `_resolve_settings()` take `provider`: effective provider, key check, default model per provider (`LLM_MODEL` for the configured one, `DEFAULT_MODELS` for the other), model checked against that provider; `generate_estimation()` and `stream_estimation()` accept `provider`
+- [x] 8.2 `EstimationRequest.provider: LLMProvider | None` with description; `model` description updated; router passes `provider` and maps `ProviderNotConfiguredError` to 422 (module docstring and OpenAPI responses updated)
+- [x] 8.3 Tests: service (override in both modes, default model per provider, mismatched model, missing key with no call and no value in the message, available providers order); endpoint (`provider` passed through, 422 for missing key, schema 422 for an unknown provider, OpenAPI lists `provider`)
 
 ## 9. Provider in the chat
 
-- [ ] 9.1 "Proveedor" selector (`opt_provider`, `available_providers`, configured first), caption naming providers without a key; `model_choices(settings, provider)`; model reset to the provider's default when not offered; `provider` passed to `stream_estimation()`
-- [ ] 9.2 Comparison report: provider column in the summary table
-- [ ] 9.3 Tests: one key (single option, caption with the missing variable), both keys (order, default), provider change resets the model, OpenAI estimation from an Anthropic-configured app (fake OpenAI stream, stored `provider`), comparison provider column; run `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`
-- [ ] 9.4 You check in the browser: switch to OpenAI, estimate the same transcription with both providers, download the comparison (provider column, both rows T1)
-- [ ] 9.5 Docs: README (Opciones de la petición: `provider` row and example; Interfaz de chat: Opciones with the provider; test count) and CLAUDE.md (request flow options, `ProviderNotConfiguredError`, chat options)
+- [x] 9.1 "Proveedor" selector (`opt_provider`, `available_providers`, configured first), caption naming providers without a key; `model_choices(settings, provider)`; model reset to the provider's default when not offered; `provider` passed to `stream_estimation()`
+- [x] 9.2 Comparison report: provider column in the summary table
+- [x] 9.3 Tests: one key (single option, caption with the missing variable), both keys (order, default), provider change resets the model, OpenAI estimation from an Anthropic-configured app (fake OpenAI stream, stored `provider`), comparison provider column; run `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`
+- [x] 9.4 You check in the browser: switch to OpenAI, estimate the same transcription with both providers, download the comparison (provider column, both rows T1)
+- [x] 9.5 Docs: README (Opciones de la petición: `provider` row and example; Interfaz de chat: Opciones with the provider; test count) and CLAUDE.md (request flow options, `ProviderNotConfiguredError`, chat options)

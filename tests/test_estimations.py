@@ -1,5 +1,6 @@
 """POST /api/v1/estimate: validation, response, error mapping, settings (spec: estimate-endpoint)."""
 
+import json
 from dataclasses import replace
 from datetime import datetime
 
@@ -15,6 +16,7 @@ from app.services.llm_service import (
     EstimationResult,
     IncompleteEstimationError,
     LLMUpstreamError,
+    ProviderNotConfiguredError,
     UnsupportedModelError,
     UnsupportedProviderError,
 )
@@ -255,7 +257,12 @@ def test_validation_of_a_non_estimation_answer(api_client, service):
 def test_options_default_to_current_behavior(api_client, service):
     calls = service()
     body = api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION}).json()
-    assert calls[0][2] == {"use_examples": True, "evaluate": True, "model": None}
+    assert calls[0][2] == {
+        "use_examples": True,
+        "evaluate": True,
+        "provider": None,
+        "model": None,
+    }
     assert body["use_examples"] is True and body["validation"] is not None
 
 
@@ -267,10 +274,16 @@ def test_options_are_passed_and_echoed(api_client, service):
             "transcription": VALID_TRANSCRIPTION,
             "use_examples": False,
             "evaluate": False,
+            "provider": "anthropic",
             "model": " claude-haiku-5-5 ",
         },
     ).json()
-    assert calls[0][2] == {"use_examples": False, "evaluate": False, "model": "claude-haiku-5-5"}
+    assert calls[0][2] == {
+        "use_examples": False,
+        "evaluate": False,
+        "provider": "anthropic",
+        "model": "claude-haiku-5-5",
+    }
     assert body["use_examples"] is False and body["validation"] is None
 
 
@@ -295,3 +308,28 @@ def test_openapi_documents_the_options(api_client):
     ]
     assert props["use_examples"]["default"] is True and props["evaluate"]["default"] is True
     assert "model" in props and props["model"].get("default") is None
+    assert "provider" in props and props["provider"].get("default") is None
+    assert "openai" in json.dumps(props["provider"]) and "anthropic" in json.dumps(
+        props["provider"]
+    )
+
+
+def test_provider_not_configured_is_422(api_client, service):
+    error = ProviderNotConfiguredError(
+        "Provider 'openai' is not available: OPENAI_API_KEY is not set; available providers: "
+        "anthropic."
+    )
+    service(error)
+    response = api_client.post(
+        URL, json={"transcription": VALID_TRANSCRIPTION, "provider": "openai"}
+    )
+    assert response.status_code == 422 and response.json()["detail"] == str(error)
+
+
+def test_unknown_provider_rejected_by_the_schema(api_client, service):
+    calls = service()
+    response = api_client.post(
+        URL, json={"transcription": VALID_TRANSCRIPTION, "provider": "gemini"}
+    )
+    assert response.status_code == 422
+    assert calls == []

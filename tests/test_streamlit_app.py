@@ -19,8 +19,10 @@ from helpers import (
     FAKE_OPENAI_KEY,
     REPO_ROOT,
     FakeAnthropicStream,
+    FakeOpenAIStream,
     anthropic_response,
     events,
+    openai_chunks,
     status_error,
 )
 
@@ -447,29 +449,81 @@ def test_stored_metrics_summary(configured, fake_anthropic):
 # --------------------------------------------------------------------------- options
 
 
+def provider_select(at: AppTest):
+    return at.sidebar.selectbox(key="opt_provider")
+
+
+def model_select(at: AppTest):
+    return at.sidebar.selectbox(key="opt_model")
+
+
+@pytest.fixture
+def both_keys(monkeypatch):
+    """Anthropic configured, with the OpenAI key set too."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_ANTHROPIC_KEY)
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_OPENAI_KEY)
+
+
 def test_option_defaults(configured):
     at = run_app()
-    (model,) = at.sidebar.selectbox
-    assert model.label == "Modelo"
-    assert model.options == ["claude-haiku-4-5", "claude-haiku-5-5"]
-    assert model.value == "claude-haiku-4-5"
+    assert provider_select(at).options == ["anthropic"]
+    assert provider_select(at).value == "anthropic"
+    assert model_select(at).label == "Modelo"
+    assert model_select(at).options == ["claude-haiku-4-5", "claude-haiku-5-5"]
+    assert model_select(at).value == "claude-haiku-4-5"
     toggles = {t.label: t.value for t in at.sidebar.toggle}
     assert toggles == {"Usar los ejemplos (CAG)": True, "Evaluar la estimación": True}
+    # The provider without a key is named with the variable to set.
+    assert "openai (añade `OPENAI_API_KEY` en `.env`)" in sidebar_text(at)
 
 
 def test_only_the_configured_providers_models(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     monkeypatch.setenv("OPENAI_API_KEY", FAKE_OPENAI_KEY)
     at = run_app()
-    (model,) = at.sidebar.selectbox
-    assert model.options == ["gpt-4o-mini", "gpt-6-luna"]
+    assert provider_select(at).options == ["openai"]
+    assert model_select(at).options == ["gpt-4o-mini", "gpt-6-luna"]
+    assert "ANTHROPIC_API_KEY" in sidebar_text(at)
     assert FAKE_OPENAI_KEY not in sidebar_text(at)
+
+
+def test_both_providers_available(both_keys):
+    at = run_app()
+    assert provider_select(at).options == ["anthropic", "openai"]
+    assert provider_select(at).value == "anthropic"
+    assert "Sin API key" not in sidebar_text(at)
+    text = sidebar_text(at)
+    assert FAKE_ANTHROPIC_KEY not in text and FAKE_OPENAI_KEY not in text
+
+
+def test_provider_change_resets_the_model(both_keys):
+    at = run_app()
+    model_select(at).set_value("claude-haiku-5-5").run()
+    provider_select(at).set_value("openai").run()
+    assert not at.exception, at.exception
+    assert model_select(at).options == ["gpt-4o-mini", "gpt-6-luna"]
+    assert model_select(at).value == "gpt-4o-mini"
+
+
+def test_other_provider_applied(both_keys, fake_anthropic, fake_openai):
+    anthropic_client = fake_anthropic(streamed(ESTIMATION_1))
+    openai_client = fake_openai(FakeOpenAIStream(openai_chunks(["## Estimación", ": OpenAI"])))
+    at = run_app()
+    provider_select(at).set_value("openai").run()
+    at = submit(at, TRANSCRIPTION_1)
+
+    assert anthropic_client.calls == []
+    (call,) = openai_client.calls
+    assert call["model"] == "gpt-4o-mini"
+    assert at.chat_message[1].markdown[0].value == "## Estimación: OpenAI"
+    metrics = at.session_state["turns"][0]["reply"]["metrics"]
+    assert metrics["provider"] == "openai" and metrics["model"] == "gpt-4o-mini"
 
 
 def test_options_reach_the_service(configured, fake_anthropic):
     client = fake_anthropic(streamed(ESTIMATION_1))
     at = run_app()
-    at.sidebar.selectbox[0].set_value("claude-haiku-5-5")
+    model_select(at).set_value("claude-haiku-5-5")
     for toggle in at.sidebar.toggle:
         toggle.set_value(False)
     at.run()
@@ -500,7 +554,7 @@ def test_prompt_follows_the_examples_option(configured):
 def test_options_with_invalid_configuration(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai")  # no OPENAI_API_KEY
     at = run_app()
-    assert not at.sidebar.selectbox
+    assert not at.sidebar.selectbox  # neither provider nor model
     assert "OPENAI_API_KEY" in at.sidebar.warning[0].value
     assert len(at.sidebar.toggle) == 2
 
@@ -593,4 +647,4 @@ def test_clear_history_keeps_the_options(configured, fake_anthropic):
     assert "Todavía no hay ninguna estimación" in sidebar_text(at)
     assert comparison_button(at).proto.disabled
     assert at.sidebar.toggle[1].value is False
-    assert at.sidebar.selectbox[0].value == "claude-haiku-4-5"
+    assert model_select(at).value == "claude-haiku-4-5"

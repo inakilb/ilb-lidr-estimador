@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.config import LLMProvider
 from app.services.evaluation import EstimationEvaluation
 from app.services.llm_service import EstimationResult
 
@@ -52,12 +53,23 @@ class EstimationRequest(BaseModel):
         default=True,
         description="Run the automatic evaluation; with false, `validation` is null.",
     )
+    provider: LLMProvider | None = Field(
+        default=None,
+        description=(
+            "Override LLM_PROVIDER for this request. The provider's API key must be configured "
+            "on the server (else 422). Without `model`, the provider's default model is used: "
+            "LLM_MODEL for the configured provider, the catalog default for the other "
+            "(anthropic: claude-haiku-4-5; openai: gpt-4o-mini)."
+        ),
+        examples=["openai"],
+    )
     model: str | None = Field(
         default=None,
         max_length=100,
         description=(
-            "Override LLM_MODEL for this request: a catalog model of the configured provider "
-            "(anthropic: claude-haiku-4-5, claude-haiku-5-5; openai: gpt-4o-mini, gpt-6-luna)."
+            "Override the model for this request: a catalog model of the request's provider "
+            "(`provider`, else LLM_PROVIDER) (anthropic: claude-haiku-4-5, claude-haiku-5-5; "
+            "openai: gpt-4o-mini, gpt-6-luna)."
         ),
         examples=["claude-haiku-5-5"],
     )

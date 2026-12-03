@@ -115,19 +115,19 @@ Streamlit (y `markdown`, para los informes HTML) está en el grupo de dependenci
 | Sección           | Qué muestra                                                                                                                                                                                                                                                                                                                                                              |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Última estimación | Proveedor, modelo y opciones con las que se hizo; **tokens de entrada** (el total que lee el modelo, desglosado en sin caché, leídos de caché y escritos en caché); **tokens de salida**; **tiempo de respuesta** de la llamada al LLM y tiempo hasta el primer fragmento; **coste** en USD; nota de la evaluación automática y comprobaciones fallidas, o «sin evaluar» |
-| Opciones          | Las opciones del siguiente mensaje: **modelo** (los del catálogo del proveedor configurado; por defecto, el de `.env`), **usar los ejemplos** y **evaluar la estimación**. Si la configuración no es válida, el problema (sin mostrar valores)                                                                                                                           |
+| Opciones          | Las opciones del siguiente mensaje: **proveedor** (los que tienen API key en `.env`; por defecto, `LLM_PROVIDER`; los que no la tienen se nombran con la variable que falta), **modelo** (los del catálogo del proveedor elegido; por defecto, el de `.env` o, para el otro proveedor, el de su catálogo), **usar los ejemplos** y **evaluar la estimación**. Si la configuración no es válida, el problema (sin mostrar valores)                                                                                                                           |
 | Sesión            | Descarga de la **comparativa** de todas las estimaciones de la sesión y el botón **Limpiar historial**                                                                                                                                                                                                                                                                   |
 | System prompt     | El prompt exacto que enviará el siguiente mensaje (`build_system_prompt()`, con o sin ejemplos según la opción), de solo lectura y con botón de copiar                                                                                                                                                                                                                   |
 | Contexto CAG      | Los 7 ejemplos de estimación inyectados en el prompt: la petición del cliente y la estimación de cada uno. Si la opción de ejemplos está desactivada, avisa de que no se envían                                                                                                                                                                                          |
 
 Las métricas se actualizan en cuanto termina el _streaming_. Si la última llamada falla o se interrumpe, el panel lo indica y sigue mostrando las de la estimación anterior. En la primera llamada se escriben en caché unos 6.700 tokens del prompt, y en las siguientes (durante 5 minutos) se leen de caché al 10 % del precio: se ve en el desglose de entrada. El coste de las llamadas fallidas no aparece en el panel, pero sí en los logs (`estimation_incomplete`).
 
-**Opciones.** Son las mismas opciones que acepta `POST /api/v1/estimate` (`model`, `use_examples`, `evaluate`) y se aplican al siguiente mensaje que envíes. Cámbialas antes de enviar la transcripción, no mientras se escribe una estimación: cambiar una opción vuelve a ejecutar la página y la estimación en curso se interrumpe. Para comparar, envía la misma transcripción varias veces con distintas opciones.
+**Opciones.** Son las mismas opciones que acepta `POST /api/v1/estimate` (`provider`, `model`, `use_examples`, `evaluate`) y se aplican al siguiente mensaje que envíes. Al cambiar de proveedor, el modelo vuelve al de por defecto de ese proveedor. Cada proveedor tiene su propia caché de prompts: la primera estimación con cada uno escribe el prompt en caché. Cámbialas antes de enviar la transcripción, no mientras se escribe una estimación: cambiar una opción vuelve a ejecutar la página y la estimación en curso se interrumpe. Para comparar, envía la misma transcripción varias veces con distintas opciones.
 
 **Informes HTML.** Cada estimación tiene un botón «Descargar informe», y la sección «Sesión» del panel lateral descarga una comparativa de todas las estimaciones de la sesión (los turnos con error, avisos o interrumpidos se excluyen y se cuentan).
 
 - **Informe de una estimación**: fecha, proveedor, modelo y opciones; las métricas (tokens con su desglose, coste, tiempos y evaluación); la estimación con sus tablas; y la transcripción, plegada. Nombre: `estimacion-20261201-153012-claude-haiku-4-5-con-ejemplos-evaluada.html` (fecha y hora del envío, modelo y opciones).
-- **Comparativa**: una tabla resumen con una fila por estimación (hora, transcripción, modelo, ejemplos, evaluación, tokens, coste, tiempo y nota) y, debajo, cada estimación completa. La columna «Transcripción» etiqueta cada texto distinto como T1, T2…: las filas con la misma etiqueta estiman exactamente el mismo texto con distintas opciones. Nombre: `comparativa-20261201-160000-3-estimaciones.html`.
+- **Comparativa**: una tabla resumen con una fila por estimación (hora, transcripción, proveedor, modelo, ejemplos, evaluación, tokens, coste, tiempo y nota) y, debajo, cada estimación completa. La columna «Transcripción» etiqueta cada texto distinto como T1, T2…: las filas con la misma etiqueta estiman exactamente el mismo texto con distintas opciones. Nombre: `comparativa-20261201-160000-3-estimaciones.html`.
 - **Privacidad**: el informe incluye la transcripción de la reunión; compártelo con cuidado. No incluye la API key ni el system prompt. Se genera en memoria y lo descarga el navegador: no se guarda nada en el servidor.
 - **Seguridad**: los informes son autocontenidos (estilos incluidos, sin recursos externos) y se abren sin conexión. Una Content-Security-Policy bloquea los scripts y las cargas remotas, la transcripción se muestra como texto, el HTML que pudiera escribir el modelo se muestra como texto (no se interpreta), los enlaces solo se conservan si son `http`, `https` o `mailto`, y las imágenes se sustituyen por su texto alternativo.
 - **Imprimir**: el navegador puede imprimir el informe o guardarlo como PDF. La transcripción sale plegada: despliégala antes de imprimir si la quieres en papel.
@@ -314,15 +314,16 @@ Cada estimación se revisa automáticamente contra las reglas que el prompt pide
 
 ### Opciones de la petición
 
-Además de `transcription`, la petición admite tres campos opcionales. También aparecen en Swagger, en _Try it out_. Si no se envían, el servicio funciona exactamente igual que antes.
+Además de `transcription`, la petición admite cuatro campos opcionales. También aparecen en Swagger, en _Try it out_. Si no se envían, el servicio funciona exactamente igual que antes.
 
-| Campo          | Por defecto | Efecto                                                                                                                                                                                                                                                                                                            |
-| -------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `use_examples` | `true`      | Con `false`, el system prompt mantiene el rol, las reglas y el formato, pero **no incluye los 7 ejemplos**. Sirve para ver qué aporta el contexto CAG                                                                                                                                                             |
-| `evaluate`     | `true`      | Con `false`, no se ejecuta la evaluación automática y `validation` llega como `null`                                                                                                                                                                                                                              |
-| `model`        | —           | Usa otro modelo solo en esta petición. Tiene que ser un modelo del catálogo (`app/model_catalog.py`) del proveedor configurado: con Anthropic, `claude-haiku-4-5` o `claude-haiku-5-5`; con OpenAI, `gpt-4o-mini` o `gpt-6-luna`. Cualquier otro valor devuelve 422 con los modelos permitidos, sin llamar al LLM |
+| Campo          | Por defecto | Efecto                                                                                                                                                                                                                                                                                                                                                                              |
+| -------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `use_examples` | `true`      | Con `false`, el system prompt mantiene el rol, las reglas y el formato, pero **no incluye los 7 ejemplos**. Sirve para ver qué aporta el contexto CAG                                                                                                                                                                                                                               |
+| `evaluate`     | `true`      | Con `false`, no se ejecuta la evaluación automática y `validation` llega como `null`                                                                                                                                                                                                                                                                                                |
+| `provider`     | —           | Usa otro proveedor solo en esta petición: `anthropic` u `openai`. Su API key tiene que estar en el `.env` del servidor; si no, devuelve 422 indicando la variable que falta (nunca su valor), sin llamar al LLM. Sin `model`, se usa el modelo por defecto del proveedor: `LLM_MODEL` si es el proveedor configurado y, si no, el del catálogo (`claude-haiku-4-5` o `gpt-4o-mini`) |
+| `model`        | —           | Usa otro modelo solo en esta petición. Tiene que ser un modelo del catálogo (`app/model_catalog.py`) del proveedor de la petición (`provider` o, si no se indica, el configurado): con Anthropic, `claude-haiku-4-5` o `claude-haiku-5-5`; con OpenAI, `gpt-4o-mini` o `gpt-6-luna`. Cualquier otro valor devuelve 422 con los modelos permitidos, sin llamar al LLM                |
 
-La respuesta incluye `use_examples` y el `model` que se ha usado, así que dos respuestas se pueden comparar sin perder de vista qué opciones produjo cada una.
+La respuesta incluye `use_examples`, el `provider` y el `model` que se han usado, así que dos respuestas se pueden comparar sin perder de vista qué opciones produjo cada una.
 
 ```bash
 # Con y sin ejemplos (compara tareas, totales y validation.score)
@@ -335,6 +336,10 @@ done
 # Otro modelo del mismo proveedor
 curl -s -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/json" \
   -d '{"transcription": "Necesitamos una web corporativa con blog, formulario y área de clientes.", "model": "claude-haiku-5-5"}'
+
+# Otro proveedor (necesita OPENAI_API_KEY en el .env del servidor)
+curl -s -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/json" \
+  -d '{"transcription": "Necesitamos una web corporativa con blog, formulario y área de clientes.", "provider": "openai"}'
 ```
 
 **Resultado con `tienda-vinos.json`** (29/11/2026, Anthropic):
@@ -513,7 +518,7 @@ Se ha estimado `tienda-vinos.json` dos veces: con los 7 ejemplos en el prompt, c
 ## Tests y CI
 
 ```bash
-uv run pytest            # 402 tests, unos 9 segundos
+uv run pytest            # 417 tests, unos 9 segundos
 uv run ruff check .      # linter
 uv run ruff format .     # formatea el código (en CI se comprueba con --check)
 ```

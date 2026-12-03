@@ -235,3 +235,13 @@ def test_metrics_values_are_escaped():
     html = estimation_report(entry(model="<b>x</b>", failed_checks=["<i>y</i>"]))
     assert "&lt;b&gt;x&lt;/b&gt;" in html and "&lt;i&gt;y&lt;/i&gt;" in html
     assert not Elements(html).named("b") and not Elements(html).named("i")
+
+
+def test_comparison_shows_the_provider():
+    entries = [entry(), entry(provider="openai", model="gpt-4o-mini")]
+    html = comparison_report(entries, generated_at=datetime.now())
+    assert "<th>Proveedor</th>" in html
+    rows = re.findall(r"<tr>(.*?)</tr>", html.split("<tbody>")[1].split("</tbody>")[0])
+    assert [re.findall(r"<td>(T\d+)</td>", row)[0] for row in rows] == ["T1", "T1"]
+    assert "<td>anthropic</td><td>claude-haiku-4-5</td>" in rows[0]
+    assert "<td>openai</td><td>gpt-4o-mini</td>" in rows[1]

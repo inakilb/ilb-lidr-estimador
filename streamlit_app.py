@@ -40,14 +40,18 @@ from app.schemas.estimation import (
     EstimationRequest,
 )
 from app.services.llm_service import (
+    PROVIDERS,
     EstimationResult,
     EstimationStream,
     IncompleteEstimationError,
     LLMServiceError,
     LLMUpstreamError,
+    ProviderNotConfiguredError,
     UnsupportedModelError,
     UnsupportedProviderError,
+    available_providers,
     build_system_prompt,
+    default_model,
     stream_estimation,
 )
 
@@ -77,10 +81,11 @@ Message = dict[str, Any]
 # A conversation turn: {"transcription": str, "reply": Message | None}. `reply` stays None
 # while the turn is being answered, and is set by the run that answers it, whenever it ends.
 Turn = dict[str, Any]
-# The request options chosen in the sidebar: {"model": str | None, "use_examples": bool,
-# "evaluate": bool}; model is None when the settings are invalid (the call then fails anyway).
+# The request options chosen in the sidebar: {"provider": str | None, "model": str | None,
+# "use_examples": bool, "evaluate": bool}; provider and model are None when the settings are
+# invalid (the call then fails anyway).
 Options = dict[str, Any]
-DEFAULT_OPTIONS: Options = {"model": None, "use_examples": True, "evaluate": True}
+DEFAULT_OPTIONS: Options = {"provider": None, "model": None, "use_examples": True, "evaluate": True}
 
 
 # --------------------------------------------------------------------------- logic
@@ -110,15 +115,16 @@ def estimation_metrics(result: EstimationResult, created_at: datetime) -> dict[s
     }
 
 
-def model_choices(settings: Settings) -> list[str]:
-    """The models offered in the sidebar: the configured one first (even if it is not in the
-    catalog), then the other catalog models of the configured provider."""
+def model_choices(settings: Settings, provider: str | None = None) -> list[str]:
+    """The models offered in the sidebar for `provider` (default: the configured one): its
+    default model first (LLM_MODEL for the configured provider, even if it is not in the
+    catalog), then its other catalog models."""
+    provider = provider or settings.llm_provider
+    first = default_model(settings, provider)
     catalog = sorted(
-        name
-        for name, info in model_catalog.MODELS.items()
-        if info.provider == settings.llm_provider
+        name for name, info in model_catalog.MODELS.items() if info.provider == provider
     )
-    return [settings.llm_model, *(name for name in catalog if name != settings.llm_model)]
+    return [first, *(name for name in catalog if name != first)]
 
 
 def report_entries(turns: list[Turn]) -> tuple[list[ReportEntry], int]:
@@ -169,7 +175,9 @@ def _error_message(error: LLMServiceError) -> str:
             intro = "Error del proveedor del LLM."
     elif isinstance(error, IncompleteEstimationError):
         intro = "El modelo no devolvió una estimación completa."
-    elif isinstance(error, (UnsupportedProviderError, UnsupportedModelError)):
+    elif isinstance(
+        error, (UnsupportedProviderError, UnsupportedModelError, ProviderNotConfiguredError)
+    ):
         intro = "Configuración no soportada."
     else:
         intro = "No se pudo generar la estimación."
@@ -223,6 +231,7 @@ def stream_reply(
         stream = stream_estimation(
             text,
             settings,
+            provider=options["provider"],
             model=options["model"],
             use_examples=options["use_examples"],
             evaluate=options["evaluate"],
@@ -337,14 +346,15 @@ def render_metrics(box: Any, turns: list[Turn]) -> None:
 
 
 def render_options() -> Options:
-    """The "Opciones" sidebar section: model, examples and evaluation for the next message.
+    """The "Opciones" sidebar section: provider, model, examples and evaluation for the next
+    message.
 
     The widgets are keyed, so their values live in `st.session_state` across reruns. Changing
     one reruns the script, which (like a new message) interrupts an estimation in progress.
     """
     st.session_state.setdefault("opt_use_examples", True)
     st.session_state.setdefault("opt_evaluate", True)
-    model = None
+    provider = model = None
     with st.sidebar:
         st.subheader("Opciones")
         try:
@@ -352,16 +362,35 @@ def render_options() -> Options:
         except ValidationError as e:
             st.warning(f"Configuración no válida (revisa `.env`): {describe_config_error(e)}")
         else:
-            choices = model_choices(settings)
+            providers = available_providers(settings)
+            if st.session_state.get("opt_provider") not in providers:
+                st.session_state.opt_provider = settings.llm_provider
+            provider = st.selectbox(
+                "Proveedor",
+                providers,
+                key="opt_provider",
+                help="Proveedores con API key en `.env`; por defecto, `LLM_PROVIDER`.",
+            )
+            # Drawn after the provider: a model the selected provider does not offer (the
+            # provider just changed) is reset to that provider's default model.
+            choices = model_choices(settings, provider)
             if st.session_state.get("opt_model") not in choices:
-                st.session_state.opt_model = settings.llm_model
+                st.session_state.opt_model = choices[0]
             model = st.selectbox(
                 "Modelo",
                 choices,
                 key="opt_model",
-                help="Modelos del catálogo del proveedor configurado (`LLM_PROVIDER`).",
+                help="Modelos del catálogo del proveedor elegido.",
             )
-            st.caption(f"{settings.llm_provider} · configurado en `.env`: `{settings.llm_model}`")
+            st.caption(f"Configurado en `.env`: {settings.llm_provider} · `{settings.llm_model}`")
+            missing = [name for name in PROVIDERS if name not in providers]
+            if missing:
+                st.caption(
+                    "Sin API key: "
+                    + ", ".join(
+                        f"{name} (añade `{name.upper()}_API_KEY` en `.env`)" for name in missing
+                    )
+                )
         use_examples = st.toggle(
             "Usar los ejemplos (CAG)",
             key="opt_use_examples",
@@ -373,7 +402,12 @@ def render_options() -> Options:
             help="Comprobaciones automáticas del texto (secciones, tabla, totales…); sin LLM.",
         )
         st.caption("Se aplican al siguiente mensaje. Cámbialas antes de enviar, no durante.")
-    return {"model": model, "use_examples": use_examples, "evaluate": evaluate}
+    return {
+        "provider": provider,
+        "model": model,
+        "use_examples": use_examples,
+        "evaluate": evaluate,
+    }
 
 
 def _example_title(summary: str, limit: int = 60) -> str:
