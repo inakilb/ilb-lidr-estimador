@@ -259,3 +259,33 @@ def timeout_error(sdk: Any):
 
 def connection_error(sdk: Any):
     return sdk.APIConnectionError(request=httpx2.Request("POST", "https://api.test/v1"))
+
+
+# --------------------------------------------------------------------------- response cache
+
+FAKE_REDIS_URL = "redis://cache.test:6379/0"
+FAKE_REDIS_PASSWORD = "redis-test-FAKE-PASS-0003"
+
+
+def install_fake_redis(monkeypatch: Any, *, connected: bool = True) -> Any:
+    """Make the cache module's Redis client an in-memory fakeredis server.
+
+    `redis.Redis.from_url` is replaced, so the real client-building code runs. Returns the fake
+    client: inspect its keys and TTLs, and `client.connections`, the keyword arguments each
+    client was built with. With `connected=False`, every command fails with a ConnectionError,
+    as when Redis is down.
+    """
+    import fakeredis
+    import redis
+
+    server = fakeredis.FakeServer()
+    server.connected = connected
+    client = fakeredis.FakeRedis(server=server, decode_responses=True)
+    client.connections = []
+
+    def fake_from_url(url: str, **kwargs: Any) -> Any:
+        client.connections.append({"url": url, **kwargs})
+        return client
+
+    monkeypatch.setattr(redis.Redis, "from_url", fake_from_url)
+    return client

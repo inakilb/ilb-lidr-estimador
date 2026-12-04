@@ -8,8 +8,9 @@ from the repository root so `.env` is found.
 import re
 from functools import lru_cache
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from pydantic import SecretStr, ValidationError, field_validator, model_validator
+from pydantic import PositiveInt, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from app.model_catalog import DEFAULT_MODELS, MODEL_PATTERNS
@@ -29,6 +30,8 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         env_ignore_empty=True,
+        # Never echo a rejected value in a ValidationError (a Redis URL may carry a password).
+        hide_input_in_errors=True,
     )
 
     openai_api_key: SecretStr | None = None
@@ -40,6 +43,12 @@ class Settings(BaseSettings):
     # Browser origins allowed by CORS, comma-separated in the environment. Empty = CORS off.
     # NoDecode: read the raw string instead of expecting a JSON list.
     cors_allowed_origins: Annotated[list[str], NoDecode] = []
+    # Response cache (Redis). An empty REDIS_URL turns the cache off. The credentials have their
+    # own variables and are never part of the URL.
+    redis_url: str | None = None
+    redis_username: str | None = None
+    redis_password: SecretStr | None = None
+    cache_ttl_seconds: PositiveInt = 86400
 
     @field_validator("cors_allowed_origins", mode="before")
     @classmethod
@@ -66,6 +75,37 @@ class Settings(BaseSettings):
             if origin not in origins:
                 origins.append(origin)
         return origins
+
+    @field_validator("redis_url")
+    @classmethod
+    def _check_redis_url(cls, value: str | None) -> str | None:
+        """redis:// or rediss:// with a host; the credentials go in their own variables."""
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        try:
+            parts = urlsplit(value)
+            has_credentials = parts.username is not None or parts.password is not None
+            valid = parts.scheme in ("redis", "rediss") and bool(parts.hostname)
+            parts.port  # noqa: B018 (raises ValueError for an invalid port)
+        except ValueError:
+            valid, has_credentials = False, False
+        if has_credentials:
+            raise ValueError(
+                "REDIS_URL must not contain credentials; put them in REDIS_USERNAME and "
+                "REDIS_PASSWORD"
+            )
+        if not valid:
+            raise ValueError(
+                "REDIS_URL must be redis://host[:port][/db] or rediss://host[:port][/db]"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _check_redis_credentials(self) -> "Settings":
+        if self.redis_username and self.redis_password is None:
+            raise ValueError("REDIS_PASSWORD is required when REDIS_USERNAME is set")
+        return self
 
     @model_validator(mode="after")
     def _check_provider(self) -> "Settings":

@@ -144,3 +144,80 @@ def test_import_without_configuration(repo_root, tmp_path):
 def test_get_settings_returns_same_instance(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
     assert get_settings() is get_settings()
+
+
+# --------------------------------------------------------------------------- response cache
+
+
+def test_cache_off_by_default(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    settings = Settings(_env_file=None)
+    assert settings.redis_url is None
+    assert settings.redis_username is None and settings.redis_password is None
+    assert settings.cache_ttl_seconds == 86400
+
+
+def test_cache_settings_with_separate_credentials(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setenv("REDIS_URL", " redis://localhost:6379/1 ")
+    monkeypatch.setenv("REDIS_USERNAME", "estimador")
+    monkeypatch.setenv("REDIS_PASSWORD", "s3cret-redis")
+    monkeypatch.setenv("CACHE_TTL_SECONDS", "3600")
+    settings = Settings(_env_file=None)
+    assert settings.redis_url == "redis://localhost:6379/1"
+    assert settings.redis_username == "estimador"
+    assert settings.redis_password.get_secret_value() == "s3cret-redis"
+    assert settings.cache_ttl_seconds == 3600
+    assert "s3cret-redis" not in repr(settings)
+
+
+def test_password_only_is_valid(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setenv("REDIS_URL", "rediss://cache.example.com:6380")
+    monkeypatch.setenv("REDIS_PASSWORD", "s3cret-redis")
+    assert Settings(_env_file=None).redis_username is None
+
+
+def _config_error(monkeypatch, **env) -> ValidationError:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    with pytest.raises(ValidationError) as info:
+        Settings(_env_file=None)
+    return info.value
+
+
+def test_credentials_in_the_url_rejected_without_echoing_them(monkeypatch):
+    error = _config_error(monkeypatch, REDIS_URL="redis://estimador:topsecret@localhost:6379")
+    described = describe_config_error(error)
+    assert "redis_url" in described
+    assert "REDIS_USERNAME" in described and "REDIS_PASSWORD" in described
+    assert "topsecret" not in described and "topsecret" not in str(error)
+
+
+def test_username_without_password_rejected(monkeypatch):
+    error = _config_error(
+        monkeypatch, REDIS_URL="redis://localhost:6379", REDIS_USERNAME="estimador"
+    )
+    assert "REDIS_PASSWORD" in describe_config_error(error)
+
+
+@pytest.mark.parametrize(
+    "url", ["http://localhost:6379", "localhost:6379", "redis://", "redis://localhost:99999"]
+)
+def test_invalid_redis_url_rejected(monkeypatch, url):
+    error = _config_error(monkeypatch, REDIS_URL=url)
+    assert "redis_url" in describe_config_error(error)
+    assert "input_value" not in str(error)  # hide_input_in_errors: the value is never echoed
+
+
+@pytest.mark.parametrize("ttl", ["0", "-5", "abc"])
+def test_invalid_ttl_rejected(monkeypatch, ttl):
+    error = _config_error(monkeypatch, CACHE_TTL_SECONDS=ttl)
+    assert "cache_ttl_seconds" in describe_config_error(error)
+
+
+def test_password_never_in_errors(monkeypatch):
+    error = _config_error(monkeypatch, REDIS_PASSWORD="s3cret-redis", CACHE_TTL_SECONDS="0")
+    assert "s3cret-redis" not in str(error)
+    assert "s3cret-redis" not in describe_config_error(error)

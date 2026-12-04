@@ -25,6 +25,14 @@ from markdown.treeprocessors import Treeprocessor
 SAFE_LINK_SCHEMES = ("http", "https", "mailto")
 CSP = "default-src 'none'; style-src 'unsafe-inline'"
 MISSING = "—"
+# Response cache status (app.services.cache) as shown in the chat and the reports.
+CACHE_LABELS = {
+    "hit": "acierto",
+    "miss": "fallo",
+    "bypass": "forzada",
+    "disabled": "desactivada",
+    "unavailable": "no disponible",
+}
 NUM_CLASS = ' class="num"'
 
 
@@ -90,6 +98,20 @@ def _score(metrics: dict[str, Any]) -> str:
 
 def _date(moment: datetime | None) -> str:
     return moment.strftime("%d/%m/%Y %H:%M:%S") if moment else MISSING
+
+
+def cache_label(metrics: dict[str, Any]) -> str:
+    """The cache status in Spanish; "—" for estimations stored before the cache existed."""
+    return CACHE_LABELS.get(metrics.get("cache_status") or "", MISSING)
+
+
+def cached_at_local(metrics: dict[str, Any]) -> datetime | None:
+    """When a cached estimation was stored (UTC in the metrics), in local time."""
+    value = metrics.get("cached_at")
+    try:
+        return datetime.fromisoformat(value).astimezone() if value else None
+    except ValueError:
+        return None
 
 
 # --------------------------------------------------------------------------- file names
@@ -246,6 +268,7 @@ def _section(entry: ReportEntry, *, heading: str, level: int, anchor: str | None
             str(m.get("model", MISSING)),
             _examples_label(m),
             _evaluation_label(m),
+            f"caché: {cache_label(m)}",
         )
     )
     metrics = "".join(
@@ -261,6 +284,9 @@ def _section(entry: ReportEntry, *, heading: str, level: int, anchor: str | None
             _metric("Evaluación", _score(m) if _evaluated(m) else "Sin evaluar"),
         ]
     )
+    if m.get("cache_status") == "hit":
+        metrics += _metric("Ahorrado (caché)", _cost(m.get("saved_cost_usd")))
+        metrics += _metric("Guardada en caché", _date(cached_at_local(m)))
     failed = m.get("failed_checks") or []
     failed_note = (
         f'<p class="note">Comprobaciones fallidas: {escape(", ".join(failed))}</p>'
@@ -309,6 +335,7 @@ def comparison_report(
             f"<td>{escape(str(m.get('model', MISSING)))}</td>",
             f"<td>{'sí' if m.get('use_examples', True) else 'no'}</td>",
             f"<td>{'sí' if _evaluated(m) else 'no'}</td>",
+            f"<td>{escape(cache_label(m))}</td>",
             f'<td class="num">{es_number(_total_input(m))}</td>',
             f'<td class="num">{es_number(m["output_tokens"])}</td>',
             f'<td class="num">{escape(_cost(m.get("estimated_cost_usd")))}</td>',
@@ -324,6 +351,7 @@ def comparison_report(
         ("Modelo", False),
         ("Ejemplos", False),
         ("Evaluada", False),
+        ("Caché", False),
         ("Tokens de entrada", True),
         ("Tokens de salida", True),
         ("Coste", True),

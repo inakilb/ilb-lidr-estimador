@@ -5,6 +5,7 @@ Used by `app.routers.estimations`; kept apart from the routing code (as in the c
 """
 
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -74,6 +75,14 @@ class EstimationRequest(BaseModel):
         examples=["claude-haiku-5-5"],
     )
 
+    use_cache: bool = Field(
+        default=True,
+        description=(
+            "Use the response cache (when the server has one, REDIS_URL). With false, the LLM "
+            "is always called and the fresh result replaces the cached entry."
+        ),
+    )
+
     @field_validator("model")
     @classmethod
     def _blank_model_is_none(cls, value: str | None) -> str | None:
@@ -134,6 +143,55 @@ class EstimationValidation(BaseModel):
         )
 
 
+CacheStatus = Literal["hit", "miss", "bypass", "disabled", "unavailable"]
+
+
+class CacheInfo(BaseModel):
+    """Response cache outcome. On a hit, this request consumed nothing (`usage` 0, cost 0);
+    the `saved_*` fields describe the original call that produced the cached estimation."""
+
+    status: CacheStatus = Field(
+        description=(
+            "hit: served from the cache; miss: not cached, LLM called and stored; bypass: "
+            "use_cache false, LLM called and entry replaced; disabled: no cache configured; "
+            "unavailable: the cache did not answer, LLM called."
+        ),
+        examples=["miss"],
+    )
+    cached_at: datetime | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Hit only: when the cached estimation was stored (UTC).",
+    )
+    saved_usage: TokenUsage | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Hit only: token usage of the original call.",
+    )
+    saved_cost_usd: float | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Hit only: cost of the original call, which this hit saved.",
+    )
+
+    @classmethod
+    def from_result(cls, result: EstimationResult) -> "CacheInfo":
+        saved = result.cache_saved
+        if result.cache_status != "hit" or saved is None:
+            return cls(status=result.cache_status)
+        return cls(
+            status="hit",
+            cached_at=datetime.fromisoformat(saved.cached_at),
+            saved_usage=TokenUsage(
+                input_tokens=saved.input_tokens,
+                output_tokens=saved.output_tokens,
+                cache_read_input_tokens=saved.cache_read_input_tokens,
+                cache_creation_input_tokens=saved.cache_creation_input_tokens,
+            ),
+            saved_cost_usd=saved.estimated_cost_usd,
+        )
+
+
 class EstimationResponse(BaseModel):
     """Generated estimation plus metadata of the LLM call."""
 
@@ -154,6 +212,7 @@ class EstimationResponse(BaseModel):
             "request set evaluate=false."
         )
     )
+    cache: CacheInfo = Field(description="Response cache outcome for this request.")
 
     @classmethod
     def from_result(cls, result: EstimationResult) -> "EstimationResponse":
@@ -176,6 +235,7 @@ class EstimationResponse(BaseModel):
                 if result.evaluation is not None
                 else None
             ),
+            cache=CacheInfo.from_result(result),
         )
 
 

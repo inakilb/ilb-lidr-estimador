@@ -16,11 +16,12 @@ from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from app.config import describe_config_error, get_settings
+from app.config import Settings, describe_config_error, get_settings
 from app.cors import ConfigurableCORSMiddleware
 from app.logging_config import configure_logging, get_logger
 from app.middleware import RequestIDMiddleware
 from app.routers import estimations
+from app.services.cache import CacheUnavailable, get_cache
 
 APP_VERSION = "0.1.0"  # keep in sync with pyproject.toml
 API_PREFIX = "/api/v1"
@@ -107,6 +108,14 @@ class HealthResponse(BaseModel):
     llm: LLMInfo | None = Field(
         default=None, description="Configured LLM; null when the configuration is invalid."
     )
+    cache: Literal["ok", "unavailable", "disabled"] | None = Field(
+        default=None,
+        description=(
+            "Response cache: ok (answers a ping), unavailable (configured but not answering; "
+            "estimations still work, so status stays ok), disabled (REDIS_URL empty). Absent "
+            "when the configuration is invalid."
+        ),
+    )
     detail: str | None = Field(
         default=None, description="Configuration problem; only present when degraded."
     )
@@ -136,7 +145,21 @@ def health() -> HealthResponse:
         version=APP_VERSION,
         environment=settings.app_env,
         llm=LLMInfo(provider=settings.llm_provider, model=settings.llm_model),
+        cache=_cache_state(settings),
     )
+
+
+def _cache_state(settings: Settings) -> Literal["ok", "unavailable", "disabled"]:
+    """Ping the response cache (short timeouts). Never reported as degraded: the service
+    works without it."""
+    cache = get_cache(settings)
+    if cache is None:
+        return "disabled"
+    try:
+        return "ok" if cache.ping() else "unavailable"
+    except CacheUnavailable as e:
+        log.warning("cache_unavailable", operation=e.operation, error_type=e.error_type)
+        return "unavailable"
 
 
 @app.get("/", include_in_schema=False)

@@ -13,7 +13,7 @@ import structlog
 from fastapi.testclient import TestClient
 
 from app import config, logging_config
-from app.services import llm_service
+from app.services import cache, llm_service
 from helpers import REPO_ROOT, FakeLLMClient, anthropic_response, make_settings, openai_response
 
 CONFIG_VARS = (
@@ -24,6 +24,10 @@ CONFIG_VARS = (
     "APP_ENV",
     "LOG_LEVEL",
     "CORS_ALLOWED_ORIGINS",
+    "REDIS_URL",
+    "REDIS_USERNAME",
+    "REDIS_PASSWORD",
+    "CACHE_TTL_SECONDS",
 )
 
 
@@ -36,10 +40,12 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.chdir(tmp_path)
     config.get_settings.cache_clear()
     llm_service.build_system_prompt.cache_clear()
+    cache.clear_clients()
     structlog.contextvars.clear_contextvars()
     yield
     config.get_settings.cache_clear()
     llm_service.build_system_prompt.cache_clear()
+    cache.clear_clients()
     structlog.contextvars.clear_contextvars()
     _reset_logging()
 

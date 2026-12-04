@@ -28,6 +28,8 @@ from app.context.examples import ESTIMATION_EXAMPLES
 from app.logging_config import configure_logging, get_logger
 from app.report import (
     ReportEntry,
+    cache_label,
+    cached_at_local,
     comparison_filename,
     comparison_report,
     es_number,
@@ -85,7 +87,13 @@ Turn = dict[str, Any]
 # "use_examples": bool, "evaluate": bool}; provider and model are None when the settings are
 # invalid (the call then fails anyway).
 Options = dict[str, Any]
-DEFAULT_OPTIONS: Options = {"provider": None, "model": None, "use_examples": True, "evaluate": True}
+DEFAULT_OPTIONS: Options = {
+    "provider": None,
+    "model": None,
+    "use_examples": True,
+    "evaluate": True,
+    "use_cache": True,
+}
 
 
 # --------------------------------------------------------------------------- logic
@@ -112,6 +120,10 @@ def estimation_metrics(result: EstimationResult, created_at: datetime) -> dict[s
         "created_at": created_at.isoformat(timespec="seconds"),
         "score": evaluation.score if evaluation else None,
         "failed_checks": list(evaluation.failed) if evaluation else None,
+        # Response cache: on a hit this request cost nothing; the saved call is recorded.
+        "cache_status": result.cache_status,
+        "cached_at": result.cache_saved.cached_at if result.cache_saved else None,
+        "saved_cost_usd": result.cache_saved.estimated_cost_usd if result.cache_saved else None,
     }
 
 
@@ -235,6 +247,7 @@ def stream_reply(
             model=options["model"],
             use_examples=options["use_examples"],
             evaluate=options["evaluate"],
+            use_cache=options["use_cache"],
         )
         st.write_stream(deltas(stream))
     except LLMServiceError as e:
@@ -277,6 +290,18 @@ def _report_button(transcription: str, reply: Message, index: int) -> None:
     )
 
 
+def _reply_footer(transcription: str, reply: Message, index: int) -> None:
+    """Under an estimation: the "from cache" note on a hit, and the report download."""
+    metrics = reply.get("metrics")
+    if not metrics:
+        return
+    if metrics.get("cache_status") == "hit":
+        stored = cached_at_local(metrics)
+        when = f" · guardada el {stored:%d/%m/%Y %H:%M}" if stored else ""
+        st.caption(f"Desde caché{when}: sin llamada al LLM.")
+    _report_button(transcription, reply, index)
+
+
 def _render_reply(message: Message, transcription: str | None = None, index: int = 0) -> None:
     with st.chat_message("assistant"):
         if message["kind"] == "error":
@@ -285,8 +310,8 @@ def _render_reply(message: Message, transcription: str | None = None, index: int
             st.warning(message["content"])
         else:
             st.markdown(message["content"])
-            if transcription is not None and message.get("metrics"):
-                _report_button(transcription, message, index)
+            if transcription is not None:
+                _reply_footer(transcription, message, index)
 
 
 def _render_turn(turn: Turn, index: int) -> None:
@@ -337,6 +362,16 @@ def render_metrics(box: Any, turns: list[Turn]) -> None:
         )
         if metrics["first_token_ms"] is not None:
             st.caption(f"Primer fragmento: {es_number(metrics['first_token_ms'] / 1000, 1)} s")
+        if metrics.get("cache_status") == "hit":
+            stored = cached_at_local(metrics)
+            saved = metrics.get("saved_cost_usd")
+            st.caption(
+                "Desde caché: ahorrado "
+                + (f"{es_number(saved, 4)} $" if saved is not None else "—")
+                + (f" (guardada el {stored:%d/%m/%Y %H:%M})" if stored else "")
+            )
+        if metrics.get("cache_status"):
+            st.caption(f"Caché de respuestas: {cache_label(metrics)}")
         if metrics["score"] is not None:
             failed = metrics["failed_checks"]
             detail = f" (falla: {', '.join(failed)})" if failed else ""
@@ -354,7 +389,9 @@ def render_options() -> Options:
     """
     st.session_state.setdefault("opt_use_examples", True)
     st.session_state.setdefault("opt_evaluate", True)
+    st.session_state.setdefault("opt_use_cache", True)
     provider = model = None
+    cache_enabled = False
     with st.sidebar:
         st.subheader("Opciones")
         try:
@@ -383,6 +420,7 @@ def render_options() -> Options:
                 help="Modelos del catálogo del proveedor elegido.",
             )
             st.caption(f"Configurado en `.env`: {settings.llm_provider} · `{settings.llm_model}`")
+            cache_enabled = bool(settings.redis_url)
             missing = [name for name in PROVIDERS if name not in providers]
             if missing:
                 st.caption(
@@ -401,12 +439,24 @@ def render_options() -> Options:
             key="opt_evaluate",
             help="Comprobaciones automáticas del texto (secciones, tabla, totales…); sin LLM.",
         )
+        use_cache = st.toggle(
+            "Usar caché",
+            key="opt_use_cache",
+            disabled=not cache_enabled,
+            help=(
+                "Reutiliza la estimación guardada para la misma transcripción y opciones. "
+                "Desactívala para forzar una llamada nueva, que sustituye a la guardada."
+            ),
+        )
+        if not cache_enabled:
+            st.caption("Caché desactivada: define `REDIS_URL` en `.env` para activarla.")
         st.caption("Se aplican al siguiente mensaje. Cámbialas antes de enviar, no durante.")
     return {
         "provider": provider,
         "model": model,
         "use_examples": use_examples,
         "evaluate": evaluate,
+        "use_cache": use_cache,
     }
 
 
@@ -500,8 +550,7 @@ def _chat(options: Options | None = None) -> None:
     try:
         with st.chat_message("assistant"):
             reply = stream_reply(text, options, created_at)
-            if reply.get("metrics"):
-                _report_button(text, reply, index)
+            _reply_footer(text, reply, index)
     finally:
         # Interrupted (Streamlit raises inside st.write_stream): record the note on this turn.
         turn["reply"] = reply or _assistant("invalid", INTERRUPTED)

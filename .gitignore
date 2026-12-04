@@ -17,3 +17,6 @@ _docs/
 
 # Streamlit secrets (not used: keys come from .env)
 .streamlit/secrets.toml
+
+# VScode settings
+.vscode/

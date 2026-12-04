@@ -76,7 +76,9 @@ def test_success_returns_course_fields_and_extras(api_client, service):
         "generated_at",
         "use_examples",
         "validation",
+        "cache",
     }
+    assert body["cache"] == {"status": "disabled"}
     assert (body["estimation"], body["model"], body["provider"]) == (
         "## Estimación: X",
         "claude-haiku-4-5",
@@ -262,6 +264,7 @@ def test_options_default_to_current_behavior(api_client, service):
         "evaluate": True,
         "provider": None,
         "model": None,
+        "use_cache": True,
     }
     assert body["use_examples"] is True and body["validation"] is not None
 
@@ -276,6 +279,7 @@ def test_options_are_passed_and_echoed(api_client, service):
             "evaluate": False,
             "provider": "anthropic",
             "model": " claude-haiku-5-5 ",
+            "use_cache": False,
         },
     ).json()
     assert calls[0][2] == {
@@ -283,6 +287,7 @@ def test_options_are_passed_and_echoed(api_client, service):
         "evaluate": False,
         "provider": "anthropic",
         "model": "claude-haiku-5-5",
+        "use_cache": False,
     }
     assert body["use_examples"] is False and body["validation"] is None
 
@@ -333,3 +338,49 @@ def test_unknown_provider_rejected_by_the_schema(api_client, service):
     )
     assert response.status_code == 422
     assert calls == []
+
+
+# --------------------------------------------------------------------------- response cache
+
+
+def test_cached_response_reports_the_saved_call(monkeypatch, fake_anthropic):
+    """End to end through the real service, with an in-memory Redis."""
+    from app.main import app
+    from app.routers.estimations import settings_dependency
+    from helpers import FAKE_REDIS_URL, anthropic_response, install_fake_redis, make_settings
+
+    install_fake_redis(monkeypatch)
+    fake_anthropic(anthropic_response("## Estimación: X\n\n### Desglose de tareas\n..."))
+    settings = make_settings(redis_url=FAKE_REDIS_URL)
+    app.dependency_overrides[settings_dependency] = lambda: settings
+    try:
+        with TestClient(app) as client:
+            body = {"transcription": VALID_TRANSCRIPTION}
+            first = client.post(URL, json=body).json()
+            second = client.post(URL, json=body).json()
+            bypass = client.post(URL, json={**body, "use_cache": False}).json()
+    finally:
+        app.dependency_overrides.clear()
+
+    assert first["cache"] == {"status": "miss"}
+    assert second["cache"]["status"] == "hit"
+    assert second["usage"] == {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "cache_creation_input_tokens": 0,
+    }
+    assert second["estimated_cost_usd"] == 0
+    assert second["cache"]["saved_usage"] == first["usage"]
+    assert second["cache"]["saved_cost_usd"] == first["estimated_cost_usd"]
+    assert datetime.fromisoformat(second["cache"]["cached_at"]).utcoffset().total_seconds() == 0
+    assert bypass["cache"] == {"status": "bypass"} and bypass["usage"] == first["usage"]
+
+
+def test_openapi_documents_use_cache_and_cache(api_client):
+    schemas = api_client.get("/openapi.json").json()["components"]["schemas"]
+    assert schemas["EstimationRequest"]["properties"]["use_cache"]["default"] is True
+    assert "cache" in schemas["EstimationResponse"]["required"]
+    statuses = json.dumps(schemas["CacheInfo"])
+    for status in ("hit", "miss", "bypass", "disabled", "unavailable"):
+        assert status in statuses

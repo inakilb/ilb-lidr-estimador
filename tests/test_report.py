@@ -245,3 +245,33 @@ def test_comparison_shows_the_provider():
     assert [re.findall(r"<td>(T\d+)</td>", row)[0] for row in rows] == ["T1", "T1"]
     assert "<td>anthropic</td><td>claude-haiku-4-5</td>" in rows[0]
     assert "<td>openai</td><td>gpt-4o-mini</td>" in rows[1]
+
+
+def test_cache_status_in_reports():
+    miss = entry(cache_status="miss")
+    hit = entry(
+        cache_status="hit",
+        input_tokens=0,
+        output_tokens=0,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
+        estimated_cost_usd=0.0,
+        llm_duration_ms=None,
+        saved_cost_usd=0.012906,
+        cached_at="2026-12-01T14:30:12+00:00",
+    )
+    single = estimation_report(hit)
+    assert '<span class="tag">caché: acierto</span>' in single
+    assert "<dt>Ahorrado (caché)</dt><dd>0,0129 $</dd>" in single
+    assert "<dt>Guardada en caché</dt>" in single
+
+    html = comparison_report([miss, hit], generated_at=datetime.now())
+    assert "<th>Caché</th>" in html
+    rows = re.findall(r"<tr>(.*?)</tr>", html.split("<tbody>")[1].split("</tbody>")[0])
+    assert "<td>fallo</td>" in rows[0] and "<td>acierto</td>" in rows[1]
+    assert '<td class="num">0,0000 $</td>' in rows[1]
+
+
+def test_reports_of_entries_without_cache_status():
+    html = comparison_report([entry()], generated_at=datetime.now())
+    assert "<td>—</td>" in html

@@ -70,3 +70,43 @@ def test_compose_development_service():
     assert "--reload" in service["command"]
     assert "status" in " ".join(service["healthcheck"]["test"])
     assert "version" not in COMPOSE
+
+
+def test_compose_api_uses_the_redis_service():
+    service = COMPOSE["services"]["estimator"]
+    assert service["environment"]["REDIS_URL"] == "redis://redis:6379"
+    # Start order only: the API must start even when Redis is not healthy.
+    assert service["depends_on"] == ["redis"]
+
+
+def test_compose_redis_service():
+    redis_service = COMPOSE["services"]["redis"]
+    assert redis_service["image"] == "redis:8.12-alpine"
+    assert redis_service["ports"] == ["127.0.0.1:6379:6379"]
+    assert "env_file" not in redis_service  # never the LLM keys
+    assert redis_service["environment"] == {
+        "REDIS_USERNAME": "${REDIS_USERNAME:-}",
+        "REDIS_PASSWORD": "${REDIS_PASSWORD:-}",
+    }
+    assert "redis_data:/data" in redis_service["volumes"]
+    assert "redis_data" in COMPOSE["volumes"]
+
+
+def test_compose_redis_authentication_keeps_the_password_off_the_command_line():
+    redis_service = COMPOSE["services"]["redis"]
+    script = redis_service["command"][-1]
+    # The password goes into an ACL file, read by the server; never a --requirepass argument.
+    assert "--aclfile /tmp/users.acl" in script
+    assert "requirepass" not in script
+    assert "user default off" in script and "~estimation:*" in script
+    assert "-@all" in script and "+flushall" not in script.lower()
+    assert "docker-entrypoint.sh redis-server" in script  # drops to the redis user
+    health = " ".join(redis_service["healthcheck"]["test"])
+    assert "REDISCLI_AUTH" in health and " -a " not in health
+
+
+def test_no_password_literal_in_compose():
+    text = (REPO_ROOT / "docker-compose.yml").read_text()
+    # As a YAML key, REDIS_PASSWORD may only take its value from .env (${REDIS_PASSWORD:-}).
+    values = re.findall(r"^\s*REDIS_PASSWORD:\s*(.+)$", text, flags=re.MULTILINE)
+    assert values == ["${REDIS_PASSWORD:-}"]

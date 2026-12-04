@@ -39,7 +39,8 @@ app/
 │   └── estimation.py    # Modelos Pydantic de la petición y la respuesta
 ├── services/
 │   ├── __init__.py
-│   └── llm_service.py   # Construcción del prompt y llamada al LLM
+│   ├── llm_service.py   # Construcción del prompt y llamada al LLM
+│   └── cache.py         # Caché de respuestas en Redis (opcional, REDIS_URL)
 └── context/
     ├── __init__.py
     └── examples.py      # Ejemplos de estimaciones previas (few-shot)
@@ -81,16 +82,19 @@ Con el servidor arrancado:
 | <http://localhost:8000/health> | Estado del servicio                                                                     |
 | <http://localhost:8000/>       | Redirige a `/docs`                                                                      |
 
-`GET /health` no llama al LLM: solo indica si el servicio está levantado y si su configuración es válida.
+`GET /health` no llama al LLM: solo indica si el servicio está levantado, si su configuración es válida y el estado de la [caché de respuestas](#caché-de-respuestas).
 
 ```json
 {
   "status": "ok",
   "version": "0.1.0",
   "environment": "development",
-  "llm": { "provider": "anthropic", "model": "claude-haiku-4-5" }
+  "llm": { "provider": "anthropic", "model": "claude-haiku-4-5" },
+  "cache": "disabled"
 }
 ```
+
+`cache` vale `ok` (Redis responde), `unavailable` (está configurada pero no responde, o rechaza las credenciales) o `disabled` (`REDIS_URL` vacía). Una caché caída no cambia `status`: las estimaciones siguen funcionando sin ella.
 
 Siempre responde 200. Si la configuración no es válida (por ejemplo, falta la API key), devuelve `"status": "degraded"`, `"llm": null` y un `detail` con el problema. Por eso un monitor o la pipeline de CI deben comprobar el campo `status`, no solo el código HTTP. Los logs de la aplicación usan el nivel de `LOG_LEVEL`.
 
@@ -112,13 +116,13 @@ Streamlit (y `markdown`, para los informes HTML) está en el grupo de dependenci
 
 **Panel lateral.** Muestra con qué trabaja el modelo y lo que ha costado la última estimación. No llama al LLM.
 
-| Sección           | Qué muestra                                                                                                                                                                                                                                                                                                                                                              |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Última estimación | Proveedor, modelo y opciones con las que se hizo; **tokens de entrada** (el total que lee el modelo, desglosado en sin caché, leídos de caché y escritos en caché); **tokens de salida**; **tiempo de respuesta** de la llamada al LLM y tiempo hasta el primer fragmento; **coste** en USD; nota de la evaluación automática y comprobaciones fallidas, o «sin evaluar» |
-| Opciones          | Las opciones del siguiente mensaje: **proveedor** (los que tienen API key en `.env`; por defecto, `LLM_PROVIDER`; los que no la tienen se nombran con la variable que falta), **modelo** (los del catálogo del proveedor elegido; por defecto, el de `.env` o, para el otro proveedor, el de su catálogo), **usar los ejemplos** y **evaluar la estimación**. Si la configuración no es válida, el problema (sin mostrar valores)                                                                                                                           |
-| Sesión            | Descarga de la **comparativa** de todas las estimaciones de la sesión y el botón **Limpiar historial**                                                                                                                                                                                                                                                                   |
-| System prompt     | El prompt exacto que enviará el siguiente mensaje (`build_system_prompt()`, con o sin ejemplos según la opción), de solo lectura y con botón de copiar                                                                                                                                                                                                                   |
-| Contexto CAG      | Los 7 ejemplos de estimación inyectados en el prompt: la petición del cliente y la estimación de cada uno. Si la opción de ejemplos está desactivada, avisa de que no se envían                                                                                                                                                                                          |
+| Sección           | Qué muestra                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Última estimación | Proveedor, modelo y opciones con las que se hizo; **tokens de entrada** (el total que lee el modelo, desglosado en sin caché, leídos de caché y escritos en caché); **tokens de salida**; **tiempo de respuesta** de la llamada al LLM y tiempo hasta el primer fragmento; **coste** en USD; nota de la evaluación automática y comprobaciones fallidas, o «sin evaluar»; estado de la caché de respuestas y, si vino de ella, lo ahorrado                                            |
+| Opciones          | Las opciones del siguiente mensaje: **proveedor** (los que tienen API key en `.env`; por defecto, `LLM_PROVIDER`; los que no la tienen se nombran con la variable que falta), **modelo** (los del catálogo del proveedor elegido; por defecto, el de `.env` o, para el otro proveedor, el de su catálogo), **usar los ejemplos**, **evaluar la estimación** y **usar caché** (desactivada si no hay `REDIS_URL`). Si la configuración no es válida, el problema (sin mostrar valores) |
+| Sesión            | Descarga de la **comparativa** de todas las estimaciones de la sesión y el botón **Limpiar historial**                                                                                                                                                                                                                                                                                                                                                                                |
+| System prompt     | El prompt exacto que enviará el siguiente mensaje (`build_system_prompt()`, con o sin ejemplos según la opción), de solo lectura y con botón de copiar                                                                                                                                                                                                                                                                                                                                |
+| Contexto CAG      | Los 7 ejemplos de estimación inyectados en el prompt: la petición del cliente y la estimación de cada uno. Si la opción de ejemplos está desactivada, avisa de que no se envían                                                                                                                                                                                                                                                                                                       |
 
 Las métricas se actualizan en cuanto termina el _streaming_. Si la última llamada falla o se interrumpe, el panel lo indica y sigue mostrando las de la estimación anterior. En la primera llamada se escriben en caché unos 6.700 tokens del prompt, y en las siguientes (durante 5 minutos) se leen de caché al 10 % del precio: se ve en el desglose de entrada. El coste de las llamadas fallidas no aparece en el panel, pero sí en los logs (`estimation_incomplete`).
 
@@ -140,11 +144,11 @@ Alternativa a `uv`: solo necesitas Docker (por ejemplo, Docker Desktop) y no hac
 
 ```bash
 cp .env.example .env               # y rellenar la API key
-docker compose up --build          # http://localhost:8000 (Swagger en /docs)
-docker compose down                # parar y borrar el contenedor
+docker compose up --build          # http://localhost:8000 (Swagger en /docs), con Redis
+docker compose down                # parar y borrar los contenedores (los datos de Redis se conservan)
 ```
 
-`docker-compose.yml` está pensado para desarrollo: monta `app/` dentro del contenedor y arranca uvicorn con `--reload`, así que los cambios en el código se aplican sin reconstruir la imagen. Para ejecutar la imagen tal cual, sin montaje ni recarga:
+`docker-compose.yml` está pensado para desarrollo: monta `app/` dentro del contenedor y arranca uvicorn con `--reload`, así que los cambios en el código se aplican sin reconstruir la imagen. También arranca Redis 8.12 para la [caché de respuestas](#caché-de-respuestas) y se lo indica a la API. Para ejecutar la imagen tal cual, sin montaje ni recarga:
 
 ```bash
 docker build -t estimador-cag .
@@ -160,15 +164,19 @@ docker run --rm -p 8000:8000 --env-file .env estimador-cag
 
 La configuración se carga desde las variables de entorno y desde el archivo `.env` (`app/config.py`). Si una variable está definida en los dos sitios, gana la del entorno. Una variable vacía se trata como no definida y toma su valor por defecto.
 
-| Variable               | Descripción                                                                     | Valor por defecto                                                     |
-| ---------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY`    | API key de Anthropic                                                            | Sin valor por defecto (obligatoria si se usa Anthropic)               |
-| `OPENAI_API_KEY`       | API key de OpenAI                                                               | Sin valor por defecto (obligatoria si se usa OpenAI)                  |
-| `LLM_PROVIDER`         | Proveedor a utilizar: `anthropic` o `openai`                                    | `anthropic`                                                           |
-| `LLM_MODEL`            | Modelo a utilizar                                                               | El modelo económico del proveedor: `claude-haiku-4-5` o `gpt-4o-mini` |
-| `APP_ENV`              | Entorno de ejecución (`production`: logs en JSON)                               | `development`                                                         |
-| `LOG_LEVEL`            | Nivel de logging (`DEBUG` … `CRITICAL`)                                         | `DEBUG`                                                               |
-| `CORS_ALLOWED_ORIGINS` | Orígenes de navegador permitidos (CORS), separados por comas. Ver [CORS](#cors) | Vacía: CORS desactivado                                               |
+| Variable               | Descripción                                                                                                                         | Valor por defecto                                                     |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`    | API key de Anthropic                                                                                                                | Sin valor por defecto (obligatoria si se usa Anthropic)               |
+| `OPENAI_API_KEY`       | API key de OpenAI                                                                                                                   | Sin valor por defecto (obligatoria si se usa OpenAI)                  |
+| `LLM_PROVIDER`         | Proveedor a utilizar: `anthropic` o `openai`                                                                                        | `anthropic`                                                           |
+| `LLM_MODEL`            | Modelo a utilizar                                                                                                                   | El modelo económico del proveedor: `claude-haiku-4-5` o `gpt-4o-mini` |
+| `APP_ENV`              | Entorno de ejecución (`production`: logs en JSON)                                                                                   | `development`                                                         |
+| `LOG_LEVEL`            | Nivel de logging (`DEBUG` … `CRITICAL`)                                                                                             | `DEBUG`                                                               |
+| `CORS_ALLOWED_ORIGINS` | Orígenes de navegador permitidos (CORS), separados por comas. Ver [CORS](#cors)                                                     | Vacía: CORS desactivado                                               |
+| `REDIS_URL`            | URL de Redis para la [caché de respuestas](#caché-de-respuestas), **sin credenciales**: `redis://host[:puerto][/db]` o `rediss://…` | Vacía: caché desactivada                                              |
+| `REDIS_USERNAME`       | Usuario de Redis                                                                                                                    | Vacío: el usuario `default` de Redis                                  |
+| `REDIS_PASSWORD`       | Contraseña de Redis (secreta: nunca aparece en logs, errores ni `/health`)                                                          | Vacía: sin autenticación                                              |
+| `CACHE_TTL_SECONDS`    | Vida de una estimación en caché, en segundos                                                                                        | `86400` (24 horas)                                                    |
 
 > El enunciado del curso propone OpenAI (`gpt-4o-mini`) como proveedor por defecto. Por ahora este proyecto usa Anthropic, porque es el único proveedor con API key disponible. Con `LLM_PROVIDER=openai` se recupera el comportamiento del enunciado.
 
@@ -314,7 +322,7 @@ Cada estimación se revisa automáticamente contra las reglas que el prompt pide
 
 ### Opciones de la petición
 
-Además de `transcription`, la petición admite cuatro campos opcionales. También aparecen en Swagger, en _Try it out_. Si no se envían, el servicio funciona exactamente igual que antes.
+Además de `transcription`, la petición admite cinco campos opcionales. También aparecen en Swagger, en _Try it out_. Si no se envían, el servicio funciona exactamente igual que antes.
 
 | Campo          | Por defecto | Efecto                                                                                                                                                                                                                                                                                                                                                                              |
 | -------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -322,6 +330,7 @@ Además de `transcription`, la petición admite cuatro campos opcionales. Tambi�
 | `evaluate`     | `true`      | Con `false`, no se ejecuta la evaluación automática y `validation` llega como `null`                                                                                                                                                                                                                                                                                                |
 | `provider`     | —           | Usa otro proveedor solo en esta petición: `anthropic` u `openai`. Su API key tiene que estar en el `.env` del servidor; si no, devuelve 422 indicando la variable que falta (nunca su valor), sin llamar al LLM. Sin `model`, se usa el modelo por defecto del proveedor: `LLM_MODEL` si es el proveedor configurado y, si no, el del catálogo (`claude-haiku-4-5` o `gpt-4o-mini`) |
 | `model`        | —           | Usa otro modelo solo en esta petición. Tiene que ser un modelo del catálogo (`app/model_catalog.py`) del proveedor de la petición (`provider` o, si no se indica, el configurado): con Anthropic, `claude-haiku-4-5` o `claude-haiku-5-5`; con OpenAI, `gpt-4o-mini` o `gpt-6-luna`. Cualquier otro valor devuelve 422 con los modelos permitidos, sin llamar al LLM                |
+| `use_cache`    | `true`      | Con `false`, no se consulta la [caché de respuestas](#caché-de-respuestas): se llama siempre al LLM y la estimación nueva sustituye a la guardada. Sin caché configurada no tiene efecto                                                                                                                                                                                            |
 
 La respuesta incluye `use_examples`, el `provider` y el `model` que se han usado, así que dos respuestas se pueden comparar sin perder de vista qué opciones produjo cada una.
 
@@ -366,6 +375,67 @@ La `transcription` es obligatoria, debe tener al menos 50 caracteres (sin contar
 | 502    | El proveedor falla y reintentar no sirve (API key inválida, sin crédito, modelo inexistente), o la estimación sale incompleta                                          | Revisar la cuenta o la configuración   |
 | 503    | El proveedor no está disponible en este momento (límite de peticiones, sobrecarga, timeout)                                                                            | Reintentar tras `Retry-After` segundos |
 
+## Caché de respuestas
+
+Si llega la misma transcripción con las mismas opciones, el servicio puede devolver la estimación guardada en Redis en lugar de volver a llamar al LLM: sin coste y en milisegundos. La API y el chat comparten la misma caché, porque está en el servicio (`app/services/cache.py`).
+
+Es distinta de la caché de prompts del proveedor, que ya se usaba: esa abarata el system prompt (unos 6.700 tokens al 10 % del precio), pero la llamada se hace igualmente. La caché de respuestas evita la llamada.
+
+```text
+petición ──▶ ¿en la caché de respuestas? ── sí ──▶ 0 tokens, 0 $, sin llamada (cache.status "hit")
+                     │ no
+                     ▼
+              llamada al LLM ──▶ ¿prompt en la caché del proveedor? ── sí ──▶ cache_read_input_tokens > 0
+                                         │ no
+                                         ▼
+                                    precio completo
+```
+
+**Activarla.** Está desactivada mientras `REDIS_URL` esté vacía, así que los tests, la CI y la imagen Docker funcionan sin Redis.
+
+- **Con Docker:** `docker compose up` arranca Redis 8.12 y se lo indica a la API (`REDIS_URL=redis://redis:6379`).
+- **Sin Docker** (uvicorn o el chat en tu equipo): arranca solo Redis con `docker compose up -d redis` y pon `REDIS_URL=redis://localhost:6379` en `.env`. El puerto solo se publica en `127.0.0.1`.
+- **Credenciales:** van en `REDIS_USERNAME` y `REDIS_PASSWORD`, nunca dentro de la URL; una URL con usuario o contraseña se rechaza. El Redis de Compose se configura con las mismas variables:
+  - **las dos definidas** (recomendado): se desactiva el usuario `default` y se crea ese usuario, que solo puede usar las claves `estimation:*` y los comandos que necesita la caché (`get`, `set`, `del`, `scan`, `ttl`, `ping`). No puede ejecutar `FLUSHALL` ni `CONFIG`;
+  - **solo la contraseña**: el usuario `default` la exige;
+  - **ninguna**: sin autenticación, solo para pruebas en local.
+
+  La contraseña no aparece en la línea de comandos del servidor: se escribe en un fichero de ACL dentro del contenedor al arrancar. La contraseña no puede contener espacios.
+
+**Qué se guarda.** La clave es un SHA-256 de todo lo que cambia la petición al LLM: el system prompt (con o sin ejemplos), la transcripción, el proveedor, el modelo y sus opciones. Si se edita el prompt o un ejemplo, las entradas antiguas dejan de coincidir solas. `evaluate` no forma parte de la clave: la evaluación se vuelve a calcular en cada acierto (es instantánea y sin LLM). El valor guarda la estimación, el uso de tokens, el coste y los tiempos de la llamada original, **nunca la transcripción**. Cada entrada caduca a las 24 horas (`CACHE_TTL_SECONDS`). No se guardan las respuestas incompletas, los errores ni los _streaming_ interrumpidos.
+
+**Qué devuelve.** Toda respuesta incluye `cache.status`:
+
+| `status`      | Significado                                                                                  |
+| ------------- | -------------------------------------------------------------------------------------------- |
+| `hit`         | Desde la caché: `usage` a 0 y `estimated_cost_usd` 0, más lo que se ahorró (ver abajo)       |
+| `miss`        | No estaba: se llamó al LLM y se guardó                                                       |
+| `bypass`      | `use_cache: false`: se llamó al LLM y la estimación nueva sustituyó a la guardada            |
+| `disabled`    | No hay caché configurada                                                                     |
+| `unavailable` | Redis no responde o rechaza las credenciales: se llamó al LLM igualmente y no se guardó nada |
+
+```json
+"cache": {
+  "status": "hit",
+  "cached_at": "2026-12-04T09:15:02Z",
+  "saved_usage": { "input_tokens": 111, "output_tokens": 828, "cache_read_input_tokens": 6736, "cache_creation_input_tokens": 0 },
+  "saved_cost_usd": 0.004925
+}
+```
+
+Así, `usage` y `estimated_cost_usd` son siempre lo que ha consumido esa petición, y la suma de muchas respuestas da el gasto real.
+
+**Si Redis falla**, las estimaciones siguen funcionando: el servicio espera como mucho medio segundo, registra `cache_unavailable` y llama al LLM.
+
+**En el chat**, la opción «Usar caché» del panel lateral equivale a `use_cache` (desactivada si no hay `REDIS_URL`). Una respuesta desde la caché lo indica bajo la estimación, y las métricas muestran 0 $ y lo ahorrado. Los informes HTML incluyen el estado de la caché, y la comparativa tiene una columna «Caché».
+
+**Vaciarla.** El usuario restringido no puede ejecutar `FLUSHDB`, a propósito. Para borrar las estimaciones guardadas:
+
+```bash
+docker compose exec redis sh -c 'export REDISCLI_AUTH="$REDIS_PASSWORD"; redis-cli --user "$REDIS_USERNAME" --scan --pattern "estimation:*" | xargs -r redis-cli --user "$REDIS_USERNAME" del'
+docker compose down -v   # o borrar todo, incluido el volumen de Redis
+```
+
 ## Logs
 
 Los logs son **estructurados** ([structlog](https://www.structlog.org/)). Cada línea es un evento con nombre y campos, en lugar de una frase. El formato depende de `APP_ENV`:
@@ -387,8 +457,11 @@ Todas las líneas comparten el formato: las nuestras, las de uvicorn y las de lo
 | `invalid_configuration`       | ERROR   | La configuración no es válida: qué variables fallan (nunca sus valores)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `request_completed`           | INFO    | Cada petición: método, ruta, código de respuesta y duración (`duration_ms`). Sustituye al log de acceso de uvicorn                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `llm_request_started`         | DEBUG   | Antes de llamar al LLM: proveedor, modelo, `use_examples`, `streamed` y longitud de la transcripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `estimation_generated`        | INFO    | Cada estimación: proveedor, modelo pedido y versión exacta (`model_snapshot`), identificador de la petición en el proveedor (`provider_request_id`, el que pide su soporte), motivo de parada, tokens (caché incluida), coste en USD, duración de la llamada al LLM (`llm_duration_ms`), si fue en _streaming_ (`streamed`) y, en ese caso, el tiempo hasta el primer fragmento (`first_token_ms`)                                                                                                                                                                                                     |
+| `estimation_generated`        | INFO    | Cada estimación: proveedor, modelo pedido y versión exacta (`model_snapshot`), identificador de la petición en el proveedor (`provider_request_id`, el que pide su soporte), motivo de parada, tokens (caché incluida), coste en USD, duración de la llamada al LLM (`llm_duration_ms`), si fue en _streaming_ (`streamed`) y, en ese caso, el tiempo hasta el primer fragmento (`first_token_ms`). Incluye `response_cache`: el estado de la caché de respuestas (`miss`, `bypass`, `disabled` o `unavailable`)                                                                                       |
 | `estimation_evaluated`        | INFO    | Resultado de la evaluación automática: `score` y comprobaciones fallidas                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `cache_hit`                   | INFO    | Estimación servida desde la caché de respuestas (no hay llamada ni `estimation_generated`): proveedor, modelo, `cached_at`, coste ahorrado (`saved_cost_usd`) y si fue en _streaming_                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `cache_miss` / `cache_stored` | DEBUG   | No estaba en la caché; guardada después de la llamada, con su TTL y si sustituyó a otra (`bypass`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `cache_unavailable`           | WARNING | Redis no responde o rechaza el comando: operación (`get`, `set`, `ping`) y tipo de error (por ejemplo `AuthenticationError`). Nunca la URL, el usuario ni la contraseña                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `estimation_incomplete`       | WARNING | Respuesta cortada, rechazada o vacía, con sus tokens y su **coste**: se factura aunque el cliente reciba un 502                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `estimation_cancelled`        | WARNING | Un _streaming_ cerrado antes de terminar (por ejemplo, un mensaje nuevo en el chat). Incluye lo que se sabe en ese momento: modelo y versión, `provider_request_id`, `first_token_ms`, duración y caracteres recibidos (`output_chars`). Con Anthropic también incluye los tokens de entrada, que llegan al principio, y `cost_usd_known`, el coste de esos tokens: es un **mínimo**, porque los tokens de salida no se conocen hasta el final. Con OpenAI, los tokens y el coste son `null`. Nunca se estiman. El importe exacto se consulta en la consola del proveedor con el `provider_request_id` |
 | `llm_request_failed`          | WARNING | El proveedor falla: tipo de error, código del proveedor, `Retry-After` y duración                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -422,7 +495,7 @@ Ejemplo real (`APP_ENV=production`, `transcripciones/curso-landing.json`):
 }
 ```
 
-**Nunca se registran las API keys ni el texto de la transcripción**, solo su longitud. Un test lo comprueba capturando todos los logs, en nivel DEBUG, de una petición correcta y de una fallida.
+**Nunca se registran las API keys, las credenciales de Redis ni el texto de la transcripción**, solo su longitud. Los eventos de la caché llevan solo los 16 primeros caracteres del hash de la clave (`key_prefix`). Un test lo comprueba capturando todos los logs, en nivel DEBUG, de una petición correcta y de una fallida.
 
 Con Docker, los logs salen por la salida estándar del contenedor (`docker compose logs -f`). El health check llama a `/health` cada 30 segundos, así que verás un `request_completed` por cada comprobación.
 
@@ -518,7 +591,7 @@ Se ha estimado `tienda-vinos.json` dos veces: con los 7 ejemplos en el prompt, c
 ## Tests y CI
 
 ```bash
-uv run pytest            # 417 tests, unos 9 segundos
+uv run pytest            # 464 tests, unos 11 segundos
 uv run ruff check .      # linter
 uv run ruff format .     # formatea el código (en CI se comprueba con --check)
 ```
@@ -605,9 +678,10 @@ El código se desarrolla con [OpenSpec](https://github.com/Fission-AI/OpenSpec):
 | 7    | Verificación                                                 | Hecho  |
 | 8    | Pipeline de CI y transcripción de ejemplo                    | Hecho  |
 
-| Sesión 3 | Entrega                                                           | Estado    |
-| -------- | ----------------------------------------------------------------- | --------- |
-| Nivel 1  | Chat básico con Streamlit (`streamlit_app.py`)                    | Hecho     |
-| Nivel 2  | Respuesta en streaming                                            | Hecho     |
-| Nivel 3  | Panel lateral con el contexto CAG y métricas de la última llamada | Hecho     |
-| Extra    | Opciones en la interfaz e informe HTML para comparar estimaciones | Hecho     |
+| Sesión 3 | Entrega                                                           | Estado |
+| -------- | ----------------------------------------------------------------- | ------ |
+| Nivel 1  | Chat básico con Streamlit (`streamlit_app.py`)                    | Hecho  |
+| Nivel 2  | Respuesta en streaming                                            | Hecho  |
+| Nivel 3  | Panel lateral con el contexto CAG y métricas de la última llamada | Hecho  |
+| Extra    | Opciones en la interfaz e informe HTML para comparar estimaciones | Hecho  |
+| Extra    | Caché de respuestas en Redis (API y chat)                         | Hecho  |

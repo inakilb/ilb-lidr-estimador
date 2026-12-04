@@ -8,7 +8,13 @@ from pydantic import SecretStr
 
 from app import main
 from app.config import Settings
-from helpers import events, make_settings
+from helpers import (
+    FAKE_REDIS_PASSWORD,
+    FAKE_REDIS_URL,
+    events,
+    install_fake_redis,
+    make_settings,
+)
 
 SECRET = "sk-proj-SECRET-VALUE-99"
 
@@ -61,7 +67,24 @@ def test_health_ok(monkeypatch, no_llm):
         "version": "0.1.0",
         "environment": "testing",
         "llm": {"provider": "anthropic", "model": "claude-haiku-4-5"},
+        "cache": "disabled",
     }
+
+
+@pytest.mark.parametrize(("connected", "state"), [(True, "ok"), (False, "unavailable")])
+def test_health_reports_the_cache(monkeypatch, no_llm, connected, state):
+    settings = make_settings(
+        redis_url=FAKE_REDIS_URL, redis_password=SecretStr(FAKE_REDIS_PASSWORD)
+    )
+    monkeypatch.setattr(main, "get_settings", lambda: settings)
+    install_fake_redis(monkeypatch, connected=connected)
+    with TestClient(main.app) as client:
+        response = client.get("/health")
+    body = response.json()
+    assert response.status_code == 200
+    assert body["status"] == "ok" and body["cache"] == state
+    text = response.text
+    assert FAKE_REDIS_URL not in text and FAKE_REDIS_PASSWORD not in text
 
 
 def test_health_degraded_with_invalid_configuration(monkeypatch, no_llm):

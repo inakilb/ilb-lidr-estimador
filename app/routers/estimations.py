@@ -122,6 +122,7 @@ def estimate(
             evaluate=request.evaluate,
             provider=request.provider,
             model=request.model,
+            use_cache=request.use_cache,
         )
     except LLMServiceError as e:
         raise _to_http_exception(e) from e

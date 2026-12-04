@@ -437,6 +437,9 @@ def test_stored_metrics_summary(configured, fake_anthropic):
         "created_at",
         "score",
         "failed_checks",
+        "cache_status",
+        "cached_at",
+        "saved_cost_usd",
     }
     assert metrics["evaluate"] is True and metrics["use_examples"] is True
     assert datetime.fromisoformat(metrics["created_at"]).tzinfo is not None
@@ -472,7 +475,11 @@ def test_option_defaults(configured):
     assert model_select(at).options == ["claude-haiku-4-5", "claude-haiku-5-5"]
     assert model_select(at).value == "claude-haiku-4-5"
     toggles = {t.label: t.value for t in at.sidebar.toggle}
-    assert toggles == {"Usar los ejemplos (CAG)": True, "Evaluar la estimación": True}
+    assert toggles == {
+        "Usar los ejemplos (CAG)": True,
+        "Evaluar la estimación": True,
+        "Usar caché": True,
+    }
     # The provider without a key is named with the variable to set.
     assert "openai (añade `OPENAI_API_KEY` en `.env`)" in sidebar_text(at)
 
@@ -524,8 +531,8 @@ def test_options_reach_the_service(configured, fake_anthropic):
     client = fake_anthropic(streamed(ESTIMATION_1))
     at = run_app()
     model_select(at).set_value("claude-haiku-5-5")
-    for toggle in at.sidebar.toggle:
-        toggle.set_value(False)
+    at.sidebar.toggle(key="opt_use_examples").set_value(False)
+    at.sidebar.toggle(key="opt_evaluate").set_value(False)
     at.run()
     at = submit(at, TRANSCRIPTION_1)
 
@@ -556,7 +563,7 @@ def test_options_with_invalid_configuration(monkeypatch):
     at = run_app()
     assert not at.sidebar.selectbox  # neither provider nor model
     assert "OPENAI_API_KEY" in at.sidebar.warning[0].value
-    assert len(at.sidebar.toggle) == 2
+    assert len(at.sidebar.toggle) == 3
 
 
 # --------------------------------------------------------------------------- reports
@@ -648,3 +655,74 @@ def test_clear_history_keeps_the_options(configured, fake_anthropic):
     assert comparison_button(at).proto.disabled
     assert at.sidebar.toggle[1].value is False
     assert model_select(at).value == "claude-haiku-4-5"
+
+
+# --------------------------------------------------------------------------- response cache
+
+
+@pytest.fixture
+def with_cache(monkeypatch, configured):
+    from helpers import FAKE_REDIS_PASSWORD, FAKE_REDIS_URL, install_fake_redis
+
+    monkeypatch.setenv("REDIS_URL", FAKE_REDIS_URL)
+    monkeypatch.setenv("REDIS_USERNAME", "estimador")
+    monkeypatch.setenv("REDIS_PASSWORD", FAKE_REDIS_PASSWORD)
+    return install_fake_redis(monkeypatch)
+
+
+def test_cache_toggle_disabled_without_redis(configured):
+    at = run_app()
+    toggle = at.sidebar.toggle(key="opt_use_cache")
+    assert toggle.value is True and toggle.disabled
+    assert "define `REDIS_URL`" in sidebar_text(at)
+
+
+def test_second_identical_message_comes_from_the_cache(with_cache, fake_anthropic):
+    from helpers import FAKE_REDIS_PASSWORD
+
+    client = fake_anthropic(streamed(ESTIMATION_1))
+    at = run_app()
+    assert not at.sidebar.toggle(key="opt_use_cache").disabled
+    at = submit(at, TRANSCRIPTION_1)
+    assert "Caché de respuestas: fallo" in sidebar_text(at)
+    client.result = streamed(ESTIMATION_2)  # would differ if the LLM were called again
+    at = submit(at, TRANSCRIPTION_1)
+
+    assert len(client.calls) == 1
+    assert at.chat_message[3].markdown[0].value == ESTIMATION_1.strip()
+    assert any("Desde caché" in c.value for c in at.chat_message[3].caption)
+    metrics = at.session_state["turns"][1]["reply"]["metrics"]
+    assert metrics["cache_status"] == "hit" and metrics["estimated_cost_usd"] == 0.0
+    assert metrics["saved_cost_usd"] > 0 and metrics["cached_at"]
+    text = sidebar_text(at)
+    assert "Caché de respuestas: acierto" in text and "ahorrado" in text
+    assert metric_values(at)["Tokens de entrada"] == "0"
+    assert metric_values(at)["Tiempo de respuesta"] == "—"
+    assert FAKE_REDIS_PASSWORD not in text
+
+
+def test_cache_bypassed_from_the_toggle(with_cache, fake_anthropic):
+    client = fake_anthropic(streamed(ESTIMATION_1))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    client.result = streamed(ESTIMATION_2)
+    at.sidebar.toggle(key="opt_use_cache").set_value(False).run()
+    at = submit(at, TRANSCRIPTION_1)
+    assert at.session_state["turns"][1]["reply"]["metrics"]["cache_status"] == "bypass"
+    at.sidebar.toggle(key="opt_use_cache").set_value(True).run()
+    at = submit(at, TRANSCRIPTION_1)
+
+    assert len(client.calls) == 2
+    last = at.session_state["turns"][2]["reply"]
+    assert last["metrics"]["cache_status"] == "hit"
+    assert last["content"] == ESTIMATION_2.strip()
+
+
+def test_cache_down_still_estimates(monkeypatch, configured, fake_anthropic):
+    from helpers import FAKE_REDIS_URL, install_fake_redis
+
+    monkeypatch.setenv("REDIS_URL", FAKE_REDIS_URL)
+    install_fake_redis(monkeypatch, connected=False)
+    fake_anthropic(streamed(ESTIMATION_1))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    assert at.chat_message[1].markdown[0].value == ESTIMATION_1
+    assert "Caché de respuestas: no disponible" in sidebar_text(at)

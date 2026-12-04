@@ -1,5 +1,6 @@
-# Docker Compose configuration for local development.
-# Usage: cp .env.example .env (and fill in your API key), then
+# Docker Compose configuration for local development: the API and the Redis response cache.
+# Usage: cp .env.example .env (and fill in your API key; REDIS_USERNAME and REDIS_PASSWORD are
+# recommended), then
 #   docker compose up --build
 # For production, remove the bind mount and the --reload command override
 # (or run the image directly: docker run --env-file .env -p 8000:8000 <image>).
@@ -15,6 +16,17 @@ services:
     # local .env file. The file itself is never copied into the image.
     env_file:
       - .env
+
+    # The response cache inside the Compose network. Overrides REDIS_URL from .env, which is
+    # meant for running uvicorn or the chat on the host (redis://localhost:6379). The
+    # credentials (REDIS_USERNAME, REDIS_PASSWORD) come from .env.
+    environment:
+      REDIS_URL: redis://redis:6379
+
+    # Start after Redis, without waiting for it to be healthy: the API works without the
+    # cache (it reports "cache": "unavailable" in /health).
+    depends_on:
+      - redis
 
     # Bind-mount the app/ directory so code changes are reflected immediately
     # inside the container without rebuilding the image.
@@ -34,3 +46,54 @@ services:
       timeout: 5s
       start_period: 10s
       retries: 3
+
+  # Response cache: Redis 8.12 (minor version pinned; patches arrive with each pull).
+  redis:
+    image: redis:8.12-alpine
+    container_name: estimator-redis
+    # Only on this machine: the chat or uvicorn on the host can use it, other machines cannot.
+    ports:
+      - "127.0.0.1:6379:6379"
+    # Only the two Redis variables, interpolated from .env (never env_file, which would hand
+    # the LLM API keys to this container).
+    environment:
+      REDIS_USERNAME: ${REDIS_USERNAME:-}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    # Authentication from REDIS_USERNAME / REDIS_PASSWORD, written to an ACL file at start-up
+    # so the password is never on the server's command line:
+    # - both set: the default user is disabled; the configured user may only run the cache's
+    #   commands (get, set, del, scan, ttl, ping and the connection handshake) on estimation:* keys;
+    # - only the password: the default user requires it;
+    # - neither: no authentication (local tries only).
+    # The image's entrypoint then starts redis-server as the unprivileged redis user.
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$$REDIS_PASSWORD" ]; then
+          umask 077
+          if [ -n "$$REDIS_USERNAME" ]; then
+            printf 'user default off\nuser %s on >%s ~estimation:* resetchannels -@all +get +set +del +scan +ttl +ping +hello +client|setinfo\n' "$$REDIS_USERNAME" "$$REDIS_PASSWORD" > /tmp/users.acl
+          else
+            printf 'user default on >%s ~* &* +@all\n' "$$REDIS_PASSWORD" > /tmp/users.acl
+          fi
+          chown redis:redis /tmp/users.acl
+          exec docker-entrypoint.sh redis-server --aclfile /tmp/users.acl
+        fi
+        exec docker-entrypoint.sh redis-server
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    # The password reaches redis-cli through REDISCLI_AUTH, not as an argument.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          if [ -n "$$REDIS_PASSWORD" ]; then export REDISCLI_AUTH="$$REDIS_PASSWORD"; fi;
+          redis-cli $${REDIS_USERNAME:+--user "$$REDIS_USERNAME"} ping | grep -q PONG
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  redis_data:

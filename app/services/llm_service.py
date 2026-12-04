@@ -36,7 +36,8 @@ Never the API key or the transcription text.
 
 import time
 from collections.abc import Callable, Generator, Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from datetime import UTC, datetime
 from functools import lru_cache
 from types import ModuleType
 from typing import Any
@@ -49,6 +50,7 @@ from app import model_catalog
 from app.config import Settings, get_settings
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.logging_config import get_logger
+from app.services.cache import CacheUnavailable, ResponseCache, cache_key, get_cache, key_prefix
 from app.services.evaluation import EstimationEvaluation, evaluate_estimation
 
 log = get_logger(__name__)
@@ -176,6 +178,25 @@ class EstimationResult:
     llm_duration_ms: float | None = None
     # Streamed calls only: time from the start of the call to the first text delta.
     first_token_ms: float | None = None
+    # Response cache (app.services.cache): hit, miss, bypass, disabled or unavailable. On a
+    # hit, usage and cost are 0, llm_duration_ms is None, and `cache_saved` holds the original
+    # call's figures.
+    cache_status: str = "disabled"
+    cache_saved: "CachedCall | None" = None
+
+
+@dataclass(frozen=True)
+class CachedCall:
+    """The call a cache hit saved: its usage, cost and timing, and when it was stored."""
+
+    input_tokens: int
+    output_tokens: int
+    cache_read_input_tokens: int
+    cache_creation_input_tokens: int
+    estimated_cost_usd: float | None
+    llm_duration_ms: float | None
+    first_token_ms: float | None
+    cached_at: str
 
 
 def estimate_cost_usd(
@@ -228,6 +249,7 @@ def _build_result(
     cache_creation_input_tokens: int,
     use_examples: bool = True,
     evaluate: bool = True,
+    response_cache: str = "disabled",
     incomplete: tuple[str, str] | None = None,
 ) -> EstimationResult:
     """Compute the cost, log the call, check the answer, evaluate it and build the result.
@@ -253,7 +275,7 @@ def _build_result(
         log.warning("estimation_incomplete", reason=reason, **fields)
         raise IncompleteEstimationError(message)
 
-    log.info("estimation_generated", **fields)
+    log.info("estimation_generated", response_cache=response_cache, **fields)
     evaluation = evaluate_estimation(estimation) if evaluate else None
     if evaluation is not None:
         log.info(
@@ -271,6 +293,7 @@ def _build_result(
         evaluation=evaluation,
         llm_duration_ms=call.llm_duration_ms,
         first_token_ms=call.first_token_ms,
+        cache_status=response_cache,
         **tokens,
     )
 
@@ -547,7 +570,12 @@ def _anthropic_input_usage(stream: Any) -> dict[str, int] | None:
 
 
 def _generate_with_anthropic(
-    transcription: str, settings: Settings, *, use_examples: bool = True, evaluate: bool = True
+    transcription: str,
+    settings: Settings,
+    *,
+    use_examples: bool = True,
+    evaluate: bool = True,
+    response_cache: str = "disabled",
 ) -> EstimationResult:
     """Call Anthropic with the cached system prompt and return the estimation."""
     model = settings.llm_model
@@ -578,12 +606,18 @@ def _generate_with_anthropic(
         incomplete=incomplete,
         use_examples=use_examples,
         evaluate=evaluate,
+        response_cache=response_cache,
         **tokens,
     )
 
 
 def _stream_with_anthropic(
-    transcription: str, settings: Settings, *, use_examples: bool = True, evaluate: bool = True
+    transcription: str,
+    settings: Settings,
+    *,
+    use_examples: bool = True,
+    evaluate: bool = True,
+    response_cache: str = "disabled",
 ) -> Generator[str, None, EstimationResult]:
     """Stream the estimation from Anthropic (`messages.stream()`): yield text deltas, return
     the result built from the final message."""
@@ -640,6 +674,7 @@ def _stream_with_anthropic(
         incomplete=incomplete,
         use_examples=use_examples,
         evaluate=evaluate,
+        response_cache=response_cache,
         **tokens,
     )
 
@@ -697,7 +732,12 @@ def _openai_outcome(
 
 
 def _generate_with_openai(
-    transcription: str, settings: Settings, *, use_examples: bool = True, evaluate: bool = True
+    transcription: str,
+    settings: Settings,
+    *,
+    use_examples: bool = True,
+    evaluate: bool = True,
+    response_cache: str = "disabled",
 ) -> EstimationResult:
     """Call OpenAI Chat Completions with the same prompt and return the estimation."""
     model = settings.llm_model
@@ -730,12 +770,18 @@ def _generate_with_openai(
         incomplete=incomplete,
         use_examples=use_examples,
         evaluate=evaluate,
+        response_cache=response_cache,
         **tokens,
     )
 
 
 def _stream_with_openai(
-    transcription: str, settings: Settings, *, use_examples: bool = True, evaluate: bool = True
+    transcription: str,
+    settings: Settings,
+    *,
+    use_examples: bool = True,
+    evaluate: bool = True,
+    response_cache: str = "disabled",
 ) -> Generator[str, None, EstimationResult]:
     """Stream the estimation from OpenAI (`stream=True` with usage): yield content deltas,
     return the result built from the finish reason and the final usage chunk."""
@@ -814,6 +860,7 @@ def _stream_with_openai(
         incomplete=incomplete,
         use_examples=use_examples,
         evaluate=evaluate,
+        response_cache=response_cache,
         **tokens,
     )
 
@@ -938,6 +985,171 @@ def _prepare(
     return _resolve_settings(settings, name, model), implementation
 
 
+# --------------------------------------------------------------------------- response cache
+
+# Fields every stored entry must have (an entry missing one is ignored, as a miss).
+_ENTRY_FIELDS = (
+    "estimation",
+    "provider",
+    "model",
+    "use_examples",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "estimated_cost_usd",
+    "llm_duration_ms",
+    "first_token_ms",
+    "cached_at",
+)
+
+
+@dataclass(frozen=True)
+class _CachePlan:
+    """What the cache decided for one request, before any LLM call."""
+
+    status: str  # hit, miss, bypass, disabled or unavailable
+    cache: ResponseCache | None = None  # where to store the result (None: do not store)
+    key: str | None = None
+    entry: dict[str, Any] | None = None  # the stored entry, on a hit
+
+
+def _request_cache_key(transcription: str, settings: Settings, use_examples: bool) -> str:
+    """The key of everything that shapes the request sent to the LLM (never `evaluate`)."""
+    return cache_key(
+        system=build_system_prompt(use_examples),
+        user=build_user_message(transcription),
+        provider=settings.llm_provider,
+        model=settings.llm_model,
+        request_options=model_catalog.request_options(settings.llm_model),
+        max_tokens=MAX_TOKENS,
+    )
+
+
+def _log_cache_unavailable(error: CacheUnavailable) -> None:
+    log.warning("cache_unavailable", operation=error.operation, error_type=error.error_type)
+
+
+def _plan_cache(
+    transcription: str, settings: Settings, use_examples: bool, use_cache: bool
+) -> _CachePlan:
+    """Look the request up (unless bypassed). A failed lookup is not retried for storing, so a
+    down cache costs one timeout per request at most."""
+    cache = get_cache(settings)
+    if cache is None:
+        return _CachePlan("disabled")
+    key = _request_cache_key(transcription, settings, use_examples)
+    if not use_cache:
+        return _CachePlan("bypass", cache, key)
+    try:
+        entry = cache.get(key)
+    except CacheUnavailable as e:
+        _log_cache_unavailable(e)
+        return _CachePlan("unavailable", key=key)
+    if entry is None or not all(field in entry for field in _ENTRY_FIELDS):
+        log.debug("cache_miss", key_prefix=key_prefix(key))
+        return _CachePlan("miss", cache, key)
+    return _CachePlan("hit", cache, key, entry)
+
+
+def _hit_result(
+    plan: _CachePlan, *, evaluate: bool, streamed: bool, first_token_ms: float | None = None
+) -> EstimationResult:
+    """The result of a cache hit: nothing consumed by this request, the saved call recorded,
+    and the stored text evaluated again (under the current rules) when asked."""
+    entry = plan.entry
+    assert entry is not None and plan.key is not None
+    saved = CachedCall(**{field: entry[field] for field in _ENTRY_FIELDS[4:]})
+    log.info(
+        "cache_hit",
+        key_prefix=key_prefix(plan.key),
+        provider=entry["provider"],
+        model=entry["model"],
+        cached_at=entry["cached_at"],
+        saved_cost_usd=entry["estimated_cost_usd"],
+        streamed=streamed,
+    )
+    evaluation = evaluate_estimation(entry["estimation"]) if evaluate else None
+    if evaluation is not None:
+        log.info(
+            "estimation_evaluated",
+            is_estimation=evaluation.is_estimation,
+            score=evaluation.score,
+            failed=evaluation.failed,
+        )
+    return EstimationResult(
+        estimation=entry["estimation"],
+        model=entry["model"],
+        provider=entry["provider"],
+        input_tokens=0,
+        output_tokens=0,
+        cache_read_input_tokens=0,
+        cache_creation_input_tokens=0,
+        estimated_cost_usd=0.0,
+        use_examples=entry["use_examples"],
+        evaluation=evaluation,
+        llm_duration_ms=None,
+        first_token_ms=first_token_ms,
+        cache_status="hit",
+        cache_saved=saved,
+    )
+
+
+def _store(plan: _CachePlan, result: EstimationResult, settings: Settings) -> EstimationResult:
+    """Store a fresh result (miss or bypass, which replaces the entry). Never the
+    transcription or the evaluation. A failed write turns the status into `unavailable`."""
+    if plan.cache is None or plan.key is None or plan.status not in ("miss", "bypass"):
+        return result
+    entry = {
+        "estimation": result.estimation,
+        "provider": result.provider,
+        "model": result.model,
+        "use_examples": result.use_examples,
+        "input_tokens": result.input_tokens,
+        "output_tokens": result.output_tokens,
+        "cache_read_input_tokens": result.cache_read_input_tokens,
+        "cache_creation_input_tokens": result.cache_creation_input_tokens,
+        "estimated_cost_usd": result.estimated_cost_usd,
+        "llm_duration_ms": result.llm_duration_ms,
+        "first_token_ms": result.first_token_ms,
+        "cached_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    try:
+        plan.cache.set(plan.key, entry, settings.cache_ttl_seconds)
+    except CacheUnavailable as e:
+        _log_cache_unavailable(e)
+        return replace(result, cache_status="unavailable")
+    log.debug(
+        "cache_stored",
+        key_prefix=key_prefix(plan.key),
+        ttl_seconds=settings.cache_ttl_seconds,
+        bypass=plan.status == "bypass",
+    )
+    return result
+
+
+def _replay_hit(
+    plan: _CachePlan, evaluate: bool, start: float
+) -> Generator[str, None, EstimationResult]:
+    """A streamed hit: the stored text as one delta, then the hit result."""
+    assert plan.entry is not None
+    first_token_ms = _elapsed_ms(start)
+    yield plan.entry["estimation"]
+    return _hit_result(plan, evaluate=evaluate, streamed=True, first_token_ms=first_token_ms)
+
+
+def _stream_and_store(
+    deltas: Generator[str, None, EstimationResult], plan: _CachePlan, settings: Settings
+) -> Generator[str, None, EstimationResult]:
+    """Stream a miss or bypass, and store it only once the stream has ended normally: a
+    closed (cancelled) or failed stream never reaches the store."""
+    result = yield from deltas
+    return _store(plan, result, settings)
+
+
+# --------------------------------------------------------------------------- public API
+
+
 def generate_estimation(
     transcription: str,
     settings: Settings | None = None,
@@ -946,6 +1158,7 @@ def generate_estimation(
     evaluate: bool = True,
     provider: str | None = None,
     model: str | None = None,
+    use_cache: bool = True,
 ) -> EstimationResult:
     """Generate a software estimation for a meeting transcription.
 
@@ -953,6 +1166,9 @@ def generate_estimation(
     `evaluate=False` skips the automatic evaluation, `provider` overrides `LLM_PROVIDER` (its
     API key must be configured), and `model` overrides the provider's default model
     (`LLM_MODEL` for the configured provider) with a catalog model of that provider.
+    `use_cache=False` skips the response cache lookup, calls the LLM and replaces the cached
+    entry (when a cache is configured, `REDIS_URL`); a hit costs nothing and reports what it
+    saved (`cache_status`, `cache_saved`).
 
     Raises:
         ValueError: the transcription is empty.
@@ -963,9 +1179,17 @@ def generate_estimation(
         IncompleteEstimationError: the model returned no usable estimation.
     """
     settings, implementation = _prepare(transcription, settings, provider, model)
-    return implementation.generate(
-        transcription, settings, use_examples=use_examples, evaluate=evaluate
+    plan = _plan_cache(transcription, settings, use_examples, use_cache)
+    if plan.status == "hit":
+        return _hit_result(plan, evaluate=evaluate, streamed=False)
+    result = implementation.generate(
+        transcription,
+        settings,
+        use_examples=use_examples,
+        evaluate=evaluate,
+        response_cache=plan.status,
     )
+    return _store(plan, result, settings)
 
 
 def stream_estimation(
@@ -976,6 +1200,7 @@ def stream_estimation(
     evaluate: bool = True,
     provider: str | None = None,
     model: str | None = None,
+    use_cache: bool = True,
 ) -> EstimationStream:
     """Stream a software estimation: same arguments, request and result as
     `generate_estimation()`, delivered as text deltas.
@@ -994,6 +1219,17 @@ def stream_estimation(
         IncompleteEstimationError: the model returned no usable estimation.
     """
     settings, implementation = _prepare(transcription, settings, provider, model)
-    return EstimationStream(
-        implementation.stream(transcription, settings, use_examples=use_examples, evaluate=evaluate)
+    # The cache is looked up now, with the other checks: a hit is known before the first
+    # delta, and a slow cache never shows as a stall inside the stream.
+    start = time.perf_counter()
+    plan = _plan_cache(transcription, settings, use_examples, use_cache)
+    if plan.status == "hit":
+        return EstimationStream(_replay_hit(plan, evaluate, start))
+    deltas = implementation.stream(
+        transcription,
+        settings,
+        use_examples=use_examples,
+        evaluate=evaluate,
+        response_cache=plan.status,
     )
+    return EstimationStream(_stream_and_store(deltas, plan, settings))

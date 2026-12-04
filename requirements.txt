@@ -17,6 +17,8 @@ anyio==4.16.0
     #   starlette
     #   streamlit
     #   watchfiles
+async-timeout==5.0.1 ; python_full_version < '3.11.3'
+    # via redis
 attrs==26.1.0
     # via
     #   jsonschema
@@ -122,6 +124,8 @@ python-multipart==0.0.34
     # via streamlit
 pyyaml==6.0.4
     # via uvicorn
+redis==8.2.0
+    # via ilb-lidr-estimador
 referencing==0.37.0
     # via
     #   jsonschema

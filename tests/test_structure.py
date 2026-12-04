@@ -69,6 +69,10 @@ def test_env_example_has_only_empty_values():
         "APP_ENV",
         "LOG_LEVEL",
         "CORS_ALLOWED_ORIGINS",
+        "REDIS_URL",
+        "REDIS_USERNAME",
+        "REDIS_PASSWORD",
+        "CACHE_TTL_SECONDS",
     }
     found = {}
     for line in (REPO_ROOT / ".env.example").read_text().splitlines():
@@ -103,6 +107,9 @@ def test_declared_dependencies():
     assert runtime & {"openai", "anthropic"}, "no LLM SDK declared"
 
     # The chat UI: group `ui`, installed by default (uv sync, requirements.txt), not in the image.
+    assert "redis" in runtime, "the response cache client must be a runtime dependency"
+    assert "fakeredis" in _names(pyproject["dependency-groups"]["dev"])
+    assert "fakeredis" not in runtime
     ui = _names(pyproject["dependency-groups"]["ui"])
     assert {"streamlit", "markdown"} <= ui, f"missing ui dependencies: {ui}"
     assert not {"streamlit", "markdown"} & runtime
@@ -111,5 +118,6 @@ def test_declared_dependencies():
 
 def test_requirements_txt_includes_the_ui():
     lines = (REPO_ROOT / "requirements.txt").read_text().splitlines()
-    for package in ("streamlit", "markdown"):
+    for package in ("streamlit", "markdown", "redis"):
         assert any(line.startswith(f"{package}==") for line in lines), package
+    assert not any(line.startswith("fakeredis==") for line in lines)
