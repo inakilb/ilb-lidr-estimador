@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the CAG estimation service: how the prompt is built (estimator role, rules, Spanish output, the static examples), how the transcription is passed as data, prompt caching, the provider registry (Anthropic with Haiku 4.5 by default and Haiku 5.5 supported, OpenAI with gpt-4o-mini by default and GPT-6 Luna supported, with per-model request options, and a per-request provider and model override), the result with normalized usage, cost and timing, error handling, and the streaming entry point (`stream_estimation()`), which sends the same request and returns the same result as the non-streaming one.
+Defines the CAG estimation service: how the prompt is built (estimator role, rules, Spanish output, the static examples), how the transcription is passed as data, prompt caching, the provider registry (Anthropic with Haiku 4.5 by default and Haiku 5.5 supported, OpenAI with gpt-4o-mini by default and GPT-6 Luna supported, with per-model request options, and a per-request provider and model override), the result with normalized usage, cost, timing and response cache status, error handling, and the streaming entry point (`stream_estimation()`), which sends the same request and returns the same result as the non-streaming one.
 
 ## Requirements
 
@@ -176,12 +176,14 @@ A successful call SHALL return an `EstimationResult` with:
 - `estimation`: the text of the model's response;
 - `model`: the model used, which is the request's `model` override when given, otherwise the configured model ID;
 - `provider`;
-- token usage: input, output, cache read and cache write tokens;
-- `estimated_cost_usd`: the cost computed from the usage at the model's list prices (known for `claude-haiku-4-5`, `claude-haiku-5-5`, `gpt-4o-mini` and `gpt-6-luna`), or `None` when the model has no known price;
+- token usage: input, output, cache read and cache write tokens; all 0 on a response cache hit;
+- `estimated_cost_usd`: the cost computed from the usage at the model's list prices (known for `claude-haiku-4-5`, `claude-haiku-5-5`, `gpt-4o-mini` and `gpt-6-luna`), or `None` when the model has no known price; 0 on a response cache hit;
 - `use_examples`: whether the system prompt included the examples;
 - `evaluation`: the result of `evaluate_estimation` on the estimation text, computed by the service with no extra LLM call, or `None` when the request sets `evaluate` false;
-- `llm_duration_ms`: the duration of the provider call, measured with a monotonic clock (for a stream, until its last event);
-- `first_token_ms`: for a streamed call, the time from the start of the call to the first text delta; `None` for a non-streamed call.
+- `llm_duration_ms`: the duration of the provider call, measured with a monotonic clock (for a stream, until its last event); `None` on a response cache hit;
+- `first_token_ms`: for a streamed call, the time from the start of the call to the first text delta; `None` for a non-streamed call;
+- `cache_status`: `hit`, `miss`, `bypass`, `disabled` or `unavailable` (`response-cache`);
+- `cache_saved`: on a hit, the stored call's usage, cost, `llm_duration_ms`, `first_token_ms` and `cached_at`; `None` otherwise.
 
 #### Scenario: Successful estimation
 
@@ -197,6 +199,16 @@ A successful call SHALL return an `EstimationResult` with:
 
 - **WHEN** an estimation is streamed
 - **THEN** `first_token_ms` is set and is not greater than `llm_duration_ms`; for a non-streamed call `first_token_ms` is `None`
+
+#### Scenario: Result of a cache hit
+
+- **WHEN** the result comes from the response cache
+- **THEN** its usage and cost are 0, `llm_duration_ms` is `None`, `cache_status` is `hit`, and `cache_saved` holds the original call's usage, cost, timing and `cached_at`
+
+#### Scenario: No cache configured
+
+- **WHEN** no cache is configured
+- **THEN** the result is as before, with `cache_status` `disabled` and `cache_saved` `None`
 
 ### Requirement: Error handling
 

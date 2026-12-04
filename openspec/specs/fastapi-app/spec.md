@@ -42,14 +42,25 @@ The application SHALL expose `GET /health`, which answers 200 with a JSON body c
 - `version`;
 - `environment`: the value of `APP_ENV`;
 - `llm`: an object with `provider` and `model`, or `null` when the configuration is invalid;
+- `cache`: `ok` when the response cache answers a ping, `unavailable` when it is configured but does not answer, `disabled` when `REDIS_URL` is empty; absent when the configuration is invalid;
 - `detail`: only when degraded, a description of the configuration problem.
 
-The endpoint SHALL NOT call the LLM and SHALL NOT include any API key.
+An unavailable cache SHALL NOT make `status` `degraded`, because estimations still work without it. The endpoint SHALL NOT call the LLM and SHALL NOT include any API key or Redis connection detail (`REDIS_URL`, `REDIS_USERNAME`, `REDIS_PASSWORD`).
 
 #### Scenario: Healthy service
 
 - **WHEN** the configuration is valid and a client requests `GET /health`
-- **THEN** the response is 200 with `status` `ok`, the version, the environment, and the configured provider and model
+- **THEN** the response is 200 with `status` `ok`, the version, the environment, the configured provider and model, and the cache state
+
+#### Scenario: Cache down
+
+- **WHEN** `REDIS_URL` is set but Redis does not answer, or refuses the credentials
+- **THEN** the response is 200 with `status` `ok` and `cache` `unavailable`
+
+#### Scenario: No cache configured
+
+- **WHEN** `REDIS_URL` is empty
+- **THEN** `cache` is `disabled`
 
 #### Scenario: Invalid configuration
 
