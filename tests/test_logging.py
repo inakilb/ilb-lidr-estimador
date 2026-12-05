@@ -5,10 +5,8 @@ import json
 import logging
 import re
 import uuid
-from types import SimpleNamespace
 
-import anthropic
-import httpx2
+import litellm
 import pytest
 import structlog
 from fastapi.testclient import TestClient
@@ -131,14 +129,12 @@ def test_third_party_log_uses_the_same_format(json_logs):
     )
 
 
-def test_levels_app_follows_log_level_and_sdks_stay_quiet(json_logs):
+def test_levels_app_follows_log_level_and_libraries_stay_quiet(json_logs):
     assert logging.getLogger("app").getEffectiveLevel() == logging.DEBUG
-    for name in ("anthropic", "openai", "httpx2", "anthropic._client", "httpx2._client"):
+    for name in ("LiteLLM", "LiteLLM Router", "openai", "httpx", "httpx2", "httpx2._client"):
         assert logging.getLogger(name).getEffectiveLevel() == logging.WARNING, name
-    for name in logging_config.RETRY_LOGGERS:
-        assert logging.getLogger(name).getEffectiveLevel() == logging.INFO
-    logging.getLogger("anthropic").info("noise")
-    logging.getLogger("httpx2").info("HTTP Request: POST ...")
+    logging.getLogger("LiteLLM").info("litellm noise")
+    logging.getLogger("httpx").info("HTTP Request: POST ...")
     get_logger("app.test").debug("kept")
     assert [line["event"] for line in json_lines(json_logs)] == ["kept"]
 
@@ -167,39 +163,19 @@ def test_uvicorn_loggers_routed_and_access_log_disabled():
     assert logging.getLogger(logging_config.UVICORN_ACCESS_LOGGER).disabled
 
 
-def test_real_sdk_retry_is_visible_with_the_request_id(json_logs, monkeypatch):
-    """A real Anthropic client gets a 529, retries (logged at INFO by the SDK), then succeeds."""
-    monkeypatch.setattr("anthropic._base_client.time.sleep", lambda seconds: None)
-    answers = iter(
-        [
-            httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded_error"}}),
-            httpx2.Response(
-                200,
-                json={
-                    "id": "msg_1",
-                    "type": "message",
-                    "role": "assistant",
-                    "model": "claude-haiku-4-5",
-                    "content": [{"type": "text", "text": "ok"}],
-                    "stop_reason": "end_turn",
-                    "usage": {"input_tokens": 1, "output_tokens": 1},
-                },
-            ),
-        ]
-    )
-    client = anthropic.Anthropic(
-        api_key="sk-ant-test",
-        max_retries=1,
-        http_client=httpx2.Client(transport=httpx2.MockTransport(lambda request: next(answers))),
-    )
-    structlog.contextvars.bind_contextvars(request_id="req-retry-1")
-    client.messages.create(
-        model="claude-haiku-4-5", max_tokens=10, messages=[{"role": "user", "content": "hi"}]
-    )
-    retries = [line for line in json_lines(json_logs) if line["event"].startswith("Retrying")]
-    assert len(retries) == 1
-    assert retries[0]["logger"] == "anthropic._base_client" and retries[0]["level"] == "info"
-    assert retries[0]["request_id"] == "req-retry-1"
+def test_litellm_logs_once_in_the_shared_format(json_logs):
+    """LiteLLM attaches its own stream handler at import: it is removed, so a LiteLLM warning
+    appears once, as a JSON line with the request ID, and nothing else is printed."""
+    import litellm  # noqa: F401 (attaches LiteLLM's handlers, as the service import does)
+
+    configure_logging("production", "DEBUG", stream=json_logs)
+    for name in logging_config.LITELLM_LOGGERS:
+        assert not logging.getLogger(name).handlers, name
+    structlog.contextvars.bind_contextvars(request_id="req-litellm-1")
+    logging.getLogger("LiteLLM").warning("provider deprecated a parameter")
+    [line] = json_lines(json_logs)
+    assert (line["logger"], line["level"]) == ("LiteLLM", "warning")
+    assert line["request_id"] == "req-litellm-1"
 
 
 # --------------------------------------------------------------------------- request ID
@@ -306,7 +282,7 @@ def test_estimation_generated_has_every_field(fake_anthropic, caplog):
     assert GENERATED_KEYS <= generated.keys() and generated["level"] == "info"
     assert generated["model_snapshot"] == "snapshot"
     assert generated["provider_request_id"] == "req_test"
-    assert generated["stop_reason"] == "end_turn"
+    assert generated["stop_reason"] == "stop"  # LiteLLM normalises finish reasons
     assert generated["cache_read_input_tokens"] == 6400 and generated["cost_usd"] > 0
     assert generated["llm_duration_ms"] >= 0
     assert events(caplog, "estimation_evaluated")
@@ -337,7 +313,7 @@ def test_openai_estimation_generated_fields(fake_openai, caplog):
         (
             "fake_anthropic",
             make_settings,
-            anthropic_response(stop_reason="refusal", stop_details=SimpleNamespace(category="x")),
+            anthropic_response(stop_reason="refusal"),
             "refused",
         ),
         ("fake_anthropic", make_settings, anthropic_response(text="  "), "empty"),
@@ -368,7 +344,7 @@ def test_incomplete_answer_logs_its_cost(request, install, settings, response, r
 
 
 def test_provider_failure_logged_once_each_layer(api_client, fake_anthropic, caplog):
-    fake_anthropic(status_error(anthropic.RateLimitError, 429, headers={"retry-after": "30"}))
+    fake_anthropic(status_error(litellm.RateLimitError, 429, headers={"retry-after": "30"}))
     with caplog.at_level(logging.INFO, logger="app"):
         response = api_client.post(URL, json={"transcription": TRANSCRIPTION})
     assert response.status_code == 503
@@ -434,7 +410,7 @@ def test_generated_event_of_a_streamed_call(fake_anthropic, fake_openai, caplog,
     assert generated["provider_request_id"] in {"req_stream", "chatcmpl_stream"}
 
 
-def test_cancelled_anthropic_stream_logs_known_usage(fake_anthropic, caplog):
+def test_cancelled_anthropic_stream_has_no_estimated_usage(fake_anthropic, caplog):
     final = anthropic_response("".join(DELTAS), input_tokens=300, cache_read=6400, cache_write=0)
     fake_anthropic(FakeAnthropicStream(DELTAS, final))
     with caplog.at_level(logging.INFO, logger="app"):
@@ -447,16 +423,15 @@ def test_cancelled_anthropic_stream_logs_known_usage(fake_anthropic, caplog):
         "req_stream",
         "snapshot",
     )
-    assert cancelled["input_tokens"] == 300 and cancelled["cache_read_input_tokens"] == 6400
-    assert cancelled["output_tokens"] is None
-    input_cost = svc.estimate_cost_usd(
-        "claude-haiku-4-5",
-        input_tokens=300,
-        output_tokens=0,
-        cache_read_input_tokens=6400,
-        cache_creation_input_tokens=0,
-    )
-    assert cancelled["cost_usd_known"] == input_cost > 0
+    # LiteLLM reports usage only at the end of a stream: nothing is known, nothing estimated.
+    for field in (
+        "input_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "output_tokens",
+        "cost_usd_known",
+    ):
+        assert cancelled[field] is None, field
     assert cancelled["output_chars"] == len(DELTAS[0]) and cancelled["first_token_ms"] >= 0
     assert not events(caplog, "estimation_generated")
 
@@ -504,7 +479,7 @@ def test_no_key_or_transcription_in_logs(api_client, fake_anthropic, monkeypatch
     configure_logging("production", "DEBUG", stream=buffer)
     fake_anthropic()
     assert api_client.post(URL, json={"transcription": TRANSCRIPTION}).status_code == 200
-    fake_anthropic(status_error(anthropic.AuthenticationError, 401))
+    fake_anthropic(status_error(litellm.AuthenticationError, 401))
     assert api_client.post(URL, json={"transcription": TRANSCRIPTION}).status_code == 502
     output = buffer.getvalue()
     assert "estimation_generated" in output and "llm_request_failed" in output

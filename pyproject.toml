@@ -8,8 +8,8 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "anthropic>=2.12.0",
     "fastapi>=0.165.0",
+    "litellm==1.111.0",
     "openai>=3.57.0",
     "pydantic-settings>=2.16.3",
     "python-dotenv>=1.2.4",
@@ -34,10 +34,20 @@ ui = [
 # the dev tools by default, and `uv export --no-dev` keeps `ui` in requirements.txt. The Docker
 # image runs only the API and uses `--no-default-groups`, so the UI dependencies stay out.
 default-groups = ["dev", "ui"]
+# Supply chain: LiteLLM was published compromised on PyPI twice in 2026 (1.82.7 and 1.82.8 in
+# March, 1.107.0 in October; both stole credentials at Python start-up). It is pinned exactly in
+# `dependencies`; these never resolve the bad versions and never pick a LiteLLM release younger
+# than 7 days on an upgrade (both compromises were caught within hours).
+constraint-dependencies = ["litellm!=1.82.7,!=1.82.8,!=1.107.0"]
+exclude-newer-package = { litellm = "7 days" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+filterwarnings = [
+    # LiteLLM's own TypedDicts use `ReadOnly`, which pydantic warns about; not our code.
+    "ignore:Item .* is using the `ReadOnly` qualifier:UserWarning",
+]
 
 [tool.ruff]
 line-length = 100

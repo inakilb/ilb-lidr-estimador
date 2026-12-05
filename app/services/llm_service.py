@@ -10,8 +10,10 @@ The system prompt carries the estimator role, the estimation rules and every ent
 
 Two entry points, with the same arguments, request and result: `generate_estimation()` (one
 response, used by the API) and `stream_estimation()` (text deltas, then the result; used by
-the Streamlit chat). Providers are registered in `PROVIDERS` (name -> `Provider`, with a
-generate and a stream function):
+the Streamlit chat). Every call goes through LiteLLM (`litellm.completion`, behind the
+`_completion` seam), with the model named `<provider>/<model>` and the provider's API key
+passed per call. Providers are registered in `PROVIDERS` (name -> `ProviderInfo`: LiteLLM
+prefix and the settings field with the API key):
 
 - anthropic: `claude-haiku-4-5` by default, `claude-haiku-5-5` supported.
 - openai: `gpt-4o-mini` by default (Chat Completions, automatic prompt caching),
@@ -21,11 +23,9 @@ Models (provider, prices, extra request options) are described in `app.model_cat
 adding a model of an existing provider means adding one entry there.
 
 To add a provider (e.g. Gemini): add it to `LLMProvider` and its API key in `app/config.py`,
-add its default model, name pattern and models to `app.model_catalog`, write a
-`_<name>_request()` builder shared by both modes, `_generate_with_<name>()` (returns
-`_build_result(...)` with a `CallInfo` describing the call) and `_stream_with_<name>()` (a
-generator that yields text deltas and returns `_build_result(...)`), and register them in
-`PROVIDERS`.
+add its default model, name pattern and models to `app.model_catalog`, register it in
+`PROVIDERS`, and add its request differences (cache markup, token-limit field) to
+`_call_kwargs()` if it needs any. Usage, finish reasons and errors come normalised by LiteLLM.
 
 Logged events (structlog, see `app.logging_config`): `llm_request_started` (debug),
 `estimation_generated`, `estimation_evaluated`, `estimation_incomplete` (truncated, refused
@@ -34,16 +34,21 @@ or empty answers, with their tokens and cost: they are billed too), `estimation_
 Never the API key or the transcription text.
 """
 
+import os
 import time
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import lru_cache
-from types import ModuleType
 from typing import Any
 
-import anthropic
+# LiteLLM reads this at import: use its bundled model-price map instead of downloading one
+# from GitHub (no network at start-up; prices for the cost come from app.model_catalog anyway).
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+import httpx
 import httpx2
+import litellm
 import openai
 
 from app import model_catalog
@@ -55,8 +60,17 @@ from app.services.evaluation import EstimationEvaluation, evaluate_estimation
 
 log = get_logger(__name__)
 
+# LiteLLM: no debug banner, no telemetry, and an unsupported parameter fails loudly instead of
+# being dropped silently. No callbacks are registered: LiteLLM logs no request.
+litellm.suppress_debug_info = True
+litellm.telemetry = False
+litellm.drop_params = False
+
 MAX_TOKENS = 16000
 REQUEST_TIMEOUT_SECONDS = 60.0
+# Transient failures (rate limits, overload, timeouts) are retried by LiteLLM, as the provider
+# SDKs did by default.
+NUM_RETRIES = 2
 # Fixed key so OpenAI routes requests sharing the system prompt to the same cache.
 OPENAI_PROMPT_CACHE_KEY = "estimador-cag-system"
 OPENAI_PROMPT_CACHE_KEY_NO_EXAMPLES = "estimador-cag-system-no-examples"
@@ -302,8 +316,10 @@ def _log_request_failed(
     error: "LLMUpstreamError", cause: Exception, *, provider: str, model: str, start: float
 ) -> None:
     """Log one `llm_request_failed` event for a classified provider failure."""
-    response = getattr(cause, "response", None)
-    retry_after = response.headers.get("retry-after") if response is not None else None
+    headers = getattr(getattr(cause, "response", None), "headers", None) or getattr(
+        cause, "litellm_response_headers", None
+    )
+    retry_after = headers.get("retry-after") if headers else None
     log.warning(
         "llm_request_failed",
         provider=provider,
@@ -352,81 +368,183 @@ def build_user_message(transcription: str) -> str:
     )
 
 
-# --------------------------------------------------------------------------- Anthropic
+# --------------------------------------------------------------------------- providers
 
 
-@lru_cache
-def _anthropic_client(api_key: str) -> anthropic.Anthropic:
-    """One client per API key, reused so the connection pool is shared."""
-    return anthropic.Anthropic(api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS)
+@dataclass(frozen=True)
+class ProviderInfo:
+    """What a LiteLLM call needs for one provider: its model prefix and API key setting."""
+
+    prefix: str  # LiteLLM model prefix: "<prefix>/<model>"
+    key_field: str  # Settings field holding the provider's API key
+
+
+# Provider name (LLM_PROVIDER) -> its registration. Both go through the same LiteLLM call path.
+PROVIDERS: dict[str, ProviderInfo] = {
+    "anthropic": ProviderInfo(prefix="anthropic", key_field="anthropic_api_key"),
+    "openai": ProviderInfo(prefix="openai", key_field="openai_api_key"),
+}
+
+
+def _completion(**kwargs: Any) -> Any:
+    """The only place that calls LiteLLM (tests replace it)."""
+    return litellm.completion(**kwargs)
+
+
+def _call_kwargs(
+    settings: Settings, transcription: str, use_examples: bool, *, stream: bool
+) -> dict[str, Any]:
+    """The LiteLLM call for one request, shared by both modes (streaming adds only its flags).
+
+    The per-provider differences are data: Anthropic gets the system prompt as one block marked
+    for prompt caching and `max_tokens`; OpenAI caches prompts of 1,024+ tokens automatically
+    and gets a fixed `prompt_cache_key` per prompt variant and `max_completion_tokens`. The
+    catalog's per-model options (Haiku 5.5 `output_config`, GPT-6 Luna `reasoning_effort`) are
+    passed as they are.
+    """
+    provider = settings.llm_provider
+    model = settings.llm_model
+    info = PROVIDERS[provider]
+    system_prompt = build_system_prompt(use_examples)
+    kwargs: dict[str, Any] = {
+        "model": f"{info.prefix}/{model}",
+        "api_key": getattr(settings, info.key_field).get_secret_value(),  # validated earlier
+        "timeout": REQUEST_TIMEOUT_SECONDS,
+        "num_retries": NUM_RETRIES,
+    }
+    if provider == "anthropic":
+        system: Any = [
+            {"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}
+        ]
+        kwargs["max_tokens"] = MAX_TOKENS
+    else:
+        system = system_prompt
+        kwargs["max_completion_tokens"] = MAX_TOKENS
+        kwargs["prompt_cache_key"] = (
+            OPENAI_PROMPT_CACHE_KEY if use_examples else OPENAI_PROMPT_CACHE_KEY_NO_EXAMPLES
+        )
+    kwargs["messages"] = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": build_user_message(transcription)},
+    ]
+    kwargs.update(model_catalog.request_options(model))
+    if stream:
+        kwargs["stream"] = True
+        kwargs["stream_options"] = {"include_usage": True}
+    return kwargs
+
+
+# --------------------------------------------------------------------------- responses
+
+Usage = dict[str, int]  # input, output, cache read and cache write tokens (_build_result kwargs)
+Incomplete = tuple[str, str] | None  # (reason, message) for _build_result, or None
+
+REFUSAL_FINISH_REASONS = {"content_filter", "refusal"}
+
+
+def _normalised_usage(usage: Any) -> Usage:
+    """The service's four token fields from a LiteLLM usage object.
+
+    LiteLLM's `prompt_tokens` includes the cache-read and cache-write tokens (for Anthropic and
+    OpenAI alike), so only the rest is reported as `input_tokens`.
+    """
+    details = getattr(usage, "prompt_tokens_details", None)
+    cache_read = getattr(usage, "cache_read_input_tokens", None) or (
+        getattr(details, "cached_tokens", None) if details is not None else None
+    )
+    cache_write = getattr(usage, "cache_creation_input_tokens", None) or (
+        getattr(details, "cache_write_tokens", None) if details is not None else None
+    )
+    cache_read, cache_write = cache_read or 0, cache_write or 0
+    return {
+        "input_tokens": max((usage.prompt_tokens or 0) - cache_read - cache_write, 0),
+        "output_tokens": usage.completion_tokens or 0,
+        "cache_read_input_tokens": cache_read,
+        "cache_creation_input_tokens": cache_write,
+    }
+
+
+def _incomplete(finish_reason: str | None, refusal: str | None) -> Incomplete:
+    """Truncated or refused answers (an empty one is caught by `_build_result`)."""
+    if finish_reason == "length":
+        return ("truncated", "The estimation was truncated (token limit reached).")
+    if finish_reason in REFUSAL_FINISH_REASONS or refusal:
+        return ("refused", "The model declined the request.")
+    return None
+
+
+def _request_id(response: Any) -> str | None:
+    """The provider's request ID from LiteLLM's response headers, else the response ID."""
+    hidden = getattr(response, "_hidden_params", None) or {}
+    headers = hidden.get("additional_headers") or {}
+    return headers.get("llm_provider-request-id") or getattr(response, "id", None)
+
+
+# --------------------------------------------------------------------------- errors (LiteLLM)
 
 
 def _is_quota_exhausted(e: Exception) -> bool:
     """True when the provider account has no credits (not a temporary rate limit).
 
-    OpenAI: 429 with error code `insufficient_quota`. Anthropic: 400 whose message
-    mentions the credit balance. Reads attributes defensively for either SDK.
+    OpenAI: error code `insufficient_quota`. Anthropic: a message that mentions the credit
+    balance. LiteLLM's message embeds the provider's error body, so both are found in it.
     """
     code = getattr(e, "code", None)
-    body = getattr(e, "body", None)
-    if isinstance(body, dict):
-        error = body.get("error", body)
-        if isinstance(error, dict):
-            code = code or error.get("code") or error.get("type")
-    message = str(getattr(e, "message", "") or "").lower()
-    return code == "insufficient_quota" or "credit balance" in message
+    message = str(getattr(e, "message", "") or e).lower()
+    return (
+        code == "insufficient_quota"
+        or "insufficient_quota" in message
+        or ("credit balance" in message)
+    )
 
 
-def _upstream_error(e: Exception, sdk: ModuleType) -> LLMUpstreamError:
-    """Map an SDK exception to LLMUpstreamError, most specific first. Never includes the key.
-
-    Works for any SDK with the anthropic/openai exception hierarchy (`sdk` is the module).
-    """
-    if isinstance(e, sdk.APITimeoutError):
+def _upstream_error(e: Exception) -> LLMUpstreamError:
+    """Map a LiteLLM exception to LLMUpstreamError, most specific first. Never includes the key."""
+    if isinstance(e, litellm.Timeout):
         return LLMUpstreamError("The LLM API timed out.", retryable=True)
-    if isinstance(e, sdk.APIConnectionError):
+    if isinstance(e, (httpx.TransportError, httpx2.TransportError)):
+        # A stream cut partway, below LiteLLM's exception mapping.
+        return LLMUpstreamError("The connection to the LLM API was lost.", retryable=True)
+    status = getattr(e, "status_code", None)
+    if isinstance(e, litellm.APIConnectionError) and not (
+        status and status >= 400 and status != 500
+    ):
         return LLMUpstreamError("Could not connect to the LLM API.", retryable=True)
-    if isinstance(e, sdk.APIStatusError):
-        request_id = getattr(e, "request_id", None)
-        detail = f"LLM API error {e.status_code}" + (
-            f" (request {request_id})" if request_id else ""
-        )
+    if isinstance(status, int):
+        detail = f"LLM API error {status}"
         if _is_quota_exhausted(e):
             return LLMUpstreamError(
                 f"{detail}: the LLM provider account has no credits (quota exhausted).",
                 retryable=False,
-                status_code=e.status_code,
+                status_code=status,
             )
-        if isinstance(e, sdk.RateLimitError):
+        if isinstance(e, litellm.RateLimitError) or status == 429:
+            return LLMUpstreamError(f"{detail}: rate limited.", retryable=True, status_code=status)
+        if status >= 500:
             return LLMUpstreamError(
-                f"{detail}: rate limited.", retryable=True, status_code=e.status_code
+                f"{detail}: server error or overloaded.", retryable=True, status_code=status
             )
-        if e.status_code >= 500:
+        if isinstance(e, litellm.AuthenticationError) or status == 401:
             return LLMUpstreamError(
-                f"{detail}: server error or overloaded.", retryable=True, status_code=e.status_code
+                f"{detail}: invalid API key.", retryable=False, status_code=status
             )
-        if isinstance(e, sdk.AuthenticationError):
+        if isinstance(e, litellm.PermissionDeniedError) or status == 403:
             return LLMUpstreamError(
-                f"{detail}: invalid API key.", retryable=False, status_code=e.status_code
+                f"{detail}: permission denied.", retryable=False, status_code=status
             )
-        if isinstance(e, sdk.PermissionDeniedError):
+        if isinstance(e, litellm.NotFoundError) or status == 404:
             return LLMUpstreamError(
-                f"{detail}: permission denied.", retryable=False, status_code=e.status_code
+                f"{detail}: model not found.", retryable=False, status_code=status
             )
-        if isinstance(e, sdk.NotFoundError):
-            return LLMUpstreamError(
-                f"{detail}: model not found.", retryable=False, status_code=e.status_code
-            )
-        return LLMUpstreamError(
-            f"{detail}: request rejected.", retryable=False, status_code=e.status_code
-        )
+        return LLMUpstreamError(f"{detail}: request rejected.", retryable=False, status_code=status)
     return LLMUpstreamError("Unexpected LLM API error.", retryable=False)
 
 
-# --------------------------------------------------------------------------- shared call helpers
+# Exceptions a LiteLLM call can raise for provider or connection problems.
+UPSTREAM_EXCEPTIONS = (openai.OpenAIError, httpx.TransportError, httpx2.TransportError)
 
-Usage = dict[str, int]  # input, output, cache read and cache write tokens (_build_result kwargs)
-Incomplete = tuple[str, str] | None  # (reason, message) for _build_result, or None
+
+# --------------------------------------------------------------------------- shared call helpers
 
 
 def _log_request_started(
@@ -442,15 +560,9 @@ def _log_request_started(
     )
 
 
-def _upstream_failure(
-    e: Exception, sdk: ModuleType, *, provider: str, model: str, start: float
-) -> LLMUpstreamError:
+def _upstream_failure(e: Exception, *, provider: str, model: str, start: float) -> LLMUpstreamError:
     """Classify and log a provider failure; return the error to raise (`from e`)."""
-    if isinstance(e, httpx2.TransportError):
-        # Raised by the HTTP client when a stream is cut partway; the SDKs don't wrap it.
-        error = LLMUpstreamError("The connection to the LLM API was lost.", retryable=True)
-    else:
-        error = _upstream_error(e, sdk)
+    error = _upstream_error(e)
     _log_request_failed(error, e, provider=provider, model=model, start=start)
     return error
 
@@ -478,24 +590,12 @@ def _log_cancelled(
     model: str,
     use_examples: bool,
     transcription_chars: int,
-    input_usage: dict[str, int] | None,
 ) -> None:
     """Log a stream closed by its consumer, with what is known at that point.
 
-    `input_usage` holds the input-side token counts when the provider reported them before
-    the end (Anthropic, at the start of the stream); otherwise every token field is null.
-    The output tokens are never known before the end, and are never estimated: `cost_usd_known`
-    covers only the known tokens, so it is a lower bound of the billed cost.
+    LiteLLM reports usage only at the end of a stream, so every token field is null: never
+    estimated. The exact cost of the call can be found with `provider_request_id`.
     """
-    tokens: dict[str, int | None] = {
-        "input_tokens": None,
-        "cache_read_input_tokens": None,
-        "cache_creation_input_tokens": None,
-    }
-    cost_known = None
-    if input_usage is not None:
-        tokens.update(input_usage)
-        cost_known = estimate_cost_usd(model, output_tokens=0, **input_usage)
     log.warning(
         "estimation_cancelled",
         provider=provider,
@@ -507,69 +607,18 @@ def _log_cancelled(
         output_chars=progress.output_chars,
         first_token_ms=progress.first_token_ms,
         llm_duration_ms=_elapsed_ms(progress.start),
-        **tokens,
+        input_tokens=None,
+        cache_read_input_tokens=None,
+        cache_creation_input_tokens=None,
         output_tokens=None,
-        cost_usd_known=cost_known,
+        cost_usd_known=None,
     )
 
 
-# --------------------------------------------------------------------------- Anthropic calls
+# --------------------------------------------------------------------------- calls
 
 
-def _anthropic_request(model: str, transcription: str, use_examples: bool) -> dict[str, Any]:
-    """The request kwargs, shared by `messages.create()` and `messages.stream()`."""
-    return {
-        "model": model,
-        "max_tokens": MAX_TOKENS,
-        "system": [
-            {
-                "type": "text",
-                "text": build_system_prompt(use_examples),
-                "cache_control": {"type": "ephemeral"},
-            }
-        ],
-        "messages": [{"role": "user", "content": build_user_message(transcription)}],
-        **model_catalog.request_options(model),
-    }
-
-
-def _anthropic_outcome(message: Any) -> tuple[str, Incomplete, Usage]:
-    """Text, incomplete reason and usage of a final Anthropic message (both modes)."""
-    incomplete = None
-    if message.stop_reason == "max_tokens":
-        incomplete = ("truncated", "The estimation was truncated (max_tokens reached).")
-    elif message.stop_reason == "refusal":
-        details = message.stop_details
-        category = getattr(details, "category", None) if details else None
-        incomplete = ("refused", f"The model declined the request (category: {category}).")
-    usage = message.usage
-    tokens = {
-        "input_tokens": usage.input_tokens,
-        "output_tokens": usage.output_tokens,
-        "cache_read_input_tokens": usage.cache_read_input_tokens or 0,
-        "cache_creation_input_tokens": usage.cache_creation_input_tokens or 0,
-    }
-    text = "".join(block.text for block in message.content if block.type == "text")
-    return text, incomplete, tokens
-
-
-def _anthropic_input_usage(stream: Any) -> dict[str, int] | None:
-    """Input-side usage reported at the start of a stream (`message_start`), if it arrived."""
-    try:
-        snapshot = stream.current_message_snapshot
-    except AssertionError:  # the SDK asserts when no event has arrived yet
-        return None
-    usage = getattr(snapshot, "usage", None)
-    if usage is None:
-        return None
-    return {
-        "input_tokens": usage.input_tokens,
-        "cache_read_input_tokens": usage.cache_read_input_tokens or 0,
-        "cache_creation_input_tokens": usage.cache_creation_input_tokens or 0,
-    }
-
-
-def _generate_with_anthropic(
+def _generate(
     transcription: str,
     settings: Settings,
     *,
@@ -577,205 +626,40 @@ def _generate_with_anthropic(
     evaluate: bool = True,
     response_cache: str = "disabled",
 ) -> EstimationResult:
-    """Call Anthropic with the cached system prompt and return the estimation."""
-    model = settings.llm_model
-    api_key = settings.anthropic_api_key.get_secret_value()  # validated by Settings
-    request = _anthropic_request(model, transcription, use_examples)
+    """One LiteLLM call, one response: the estimation and its metadata."""
+    provider, model = settings.llm_provider, settings.llm_model
+    kwargs = _call_kwargs(settings, transcription, use_examples, stream=False)
     transcription_chars = len(transcription.strip())
-    _log_request_started("anthropic", model, use_examples, transcription_chars, streamed=False)
+    _log_request_started(provider, model, use_examples, transcription_chars, streamed=False)
 
     start = time.perf_counter()
     try:
-        response = _anthropic_client(api_key).messages.create(**request)
-    except anthropic.APIError as e:
-        raise _upstream_failure(e, anthropic, provider="anthropic", model=model, start=start) from e
-    call = CallInfo(
-        provider="anthropic",
-        model=model,
-        model_snapshot=getattr(response, "model", None),
-        # `_request_id` is the SDK's documented way to read the request-id header.
-        provider_request_id=getattr(response, "_request_id", None),
-        stop_reason=response.stop_reason,
-        transcription_chars=transcription_chars,
-        llm_duration_ms=_elapsed_ms(start),
-    )
-    text, incomplete, tokens = _anthropic_outcome(response)
-    return _build_result(
-        text,
-        call=call,
-        incomplete=incomplete,
-        use_examples=use_examples,
-        evaluate=evaluate,
-        response_cache=response_cache,
-        **tokens,
-    )
-
-
-def _stream_with_anthropic(
-    transcription: str,
-    settings: Settings,
-    *,
-    use_examples: bool = True,
-    evaluate: bool = True,
-    response_cache: str = "disabled",
-) -> Generator[str, None, EstimationResult]:
-    """Stream the estimation from Anthropic (`messages.stream()`): yield text deltas, return
-    the result built from the final message."""
-    model = settings.llm_model
-    api_key = settings.anthropic_api_key.get_secret_value()  # validated by Settings
-    request = _anthropic_request(model, transcription, use_examples)
-    transcription_chars = len(transcription.strip())
-    _log_request_started("anthropic", model, use_examples, transcription_chars, streamed=True)
-
-    progress = _StreamProgress(start=time.perf_counter())
-    try:
-        with _anthropic_client(api_key).messages.stream(**request) as stream:
-            progress.provider_request_id = getattr(stream, "request_id", None)
-            try:
-                for text in stream.text_stream:  # text deltas only: no thinking content
-                    if text:
-                        progress.received(text)
-                        yield text
-            except GeneratorExit:
-                input_usage = _anthropic_input_usage(stream)
-                if input_usage is not None:
-                    progress.model_snapshot = getattr(
-                        stream.current_message_snapshot, "model", None
-                    )
-                _log_cancelled(
-                    progress,
-                    provider="anthropic",
-                    model=model,
-                    use_examples=use_examples,
-                    transcription_chars=transcription_chars,
-                    input_usage=input_usage,
-                )
-                raise
-            message = stream.get_final_message()
-    except (anthropic.APIError, httpx2.TransportError) as e:
-        raise _upstream_failure(
-            e, anthropic, provider="anthropic", model=model, start=progress.start
-        ) from e
-    call = CallInfo(
-        provider="anthropic",
-        model=model,
-        model_snapshot=getattr(message, "model", None),
-        provider_request_id=progress.provider_request_id,
-        stop_reason=message.stop_reason,
-        transcription_chars=transcription_chars,
-        llm_duration_ms=_elapsed_ms(progress.start),
-        streamed=True,
-        first_token_ms=progress.first_token_ms,
-    )
-    text, incomplete, tokens = _anthropic_outcome(message)
-    return _build_result(
-        text,
-        call=call,
-        incomplete=incomplete,
-        use_examples=use_examples,
-        evaluate=evaluate,
-        response_cache=response_cache,
-        **tokens,
-    )
-
-
-# --------------------------------------------------------------------------- OpenAI calls
-
-
-@lru_cache
-def _openai_client(api_key: str) -> openai.OpenAI:
-    """One client per API key, reused so the connection pool is shared."""
-    return openai.OpenAI(api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS)
-
-
-def _openai_request(model: str, transcription: str, use_examples: bool) -> dict[str, Any]:
-    """The Chat Completions kwargs, shared by both modes (streaming adds only its flags).
-
-    OpenAI caches prompts of 1,024+ tokens automatically; no cache markup is needed.
-    """
-    return {
-        "model": model,
-        "max_completion_tokens": MAX_TOKENS,
-        "prompt_cache_key": (
-            OPENAI_PROMPT_CACHE_KEY if use_examples else OPENAI_PROMPT_CACHE_KEY_NO_EXAMPLES
-        ),
-        "messages": [
-            {"role": "system", "content": build_system_prompt(use_examples)},
-            {"role": "user", "content": build_user_message(transcription)},
-        ],
-        **model_catalog.request_options(model),
-    }
-
-
-def _openai_outcome(
-    finish_reason: str | None, refusal: str | None, usage: Any
-) -> tuple[Incomplete, Usage]:
-    """Incomplete reason and normalised usage of an OpenAI answer (both modes).
-
-    `prompt_tokens` includes cached tokens: only the uncached part is reported as input.
-    """
-    incomplete = None
-    if finish_reason == "length":
-        incomplete = ("truncated", "The estimation was truncated (max_completion_tokens reached).")
-    elif finish_reason == "content_filter" or refusal:
-        incomplete = ("refused", "The model declined the request.")
-    details = usage.prompt_tokens_details
-    cached = (details.cached_tokens or 0) if details else 0
-    cache_write = (getattr(details, "cache_write_tokens", None) or 0) if details else 0
-    tokens = {
-        "input_tokens": usage.prompt_tokens - cached - cache_write,
-        "output_tokens": usage.completion_tokens,
-        "cache_read_input_tokens": cached,
-        "cache_creation_input_tokens": cache_write,
-    }
-    return incomplete, tokens
-
-
-def _generate_with_openai(
-    transcription: str,
-    settings: Settings,
-    *,
-    use_examples: bool = True,
-    evaluate: bool = True,
-    response_cache: str = "disabled",
-) -> EstimationResult:
-    """Call OpenAI Chat Completions with the same prompt and return the estimation."""
-    model = settings.llm_model
-    api_key = settings.openai_api_key.get_secret_value()  # validated by Settings
-    request = _openai_request(model, transcription, use_examples)
-    transcription_chars = len(transcription.strip())
-    _log_request_started("openai", model, use_examples, transcription_chars, streamed=False)
-
-    start = time.perf_counter()
-    try:
-        response = _openai_client(api_key).chat.completions.create(**request)
-    except openai.APIError as e:
-        raise _upstream_failure(e, openai, provider="openai", model=model, start=start) from e
+        response = _completion(**kwargs)
+    except UPSTREAM_EXCEPTIONS as e:
+        raise _upstream_failure(e, provider=provider, model=model, start=start) from e
     choice = response.choices[0]
+    message = choice.message
     call = CallInfo(
-        provider="openai",
+        provider=provider,
         model=model,
         model_snapshot=getattr(response, "model", None),
-        provider_request_id=getattr(response, "id", None),
+        provider_request_id=_request_id(response),
         stop_reason=choice.finish_reason,
         transcription_chars=transcription_chars,
         llm_duration_ms=_elapsed_ms(start),
     )
-    incomplete, tokens = _openai_outcome(
-        choice.finish_reason, choice.message.refusal, response.usage
-    )
     return _build_result(
-        choice.message.content or "",
+        message.content or "",
         call=call,
-        incomplete=incomplete,
+        incomplete=_incomplete(choice.finish_reason, getattr(message, "refusal", None)),
         use_examples=use_examples,
         evaluate=evaluate,
         response_cache=response_cache,
-        **tokens,
+        **_normalised_usage(response.usage),
     )
 
 
-def _stream_with_openai(
+def _stream(
     transcription: str,
     settings: Settings,
     *,
@@ -783,23 +667,21 @@ def _stream_with_openai(
     evaluate: bool = True,
     response_cache: str = "disabled",
 ) -> Generator[str, None, EstimationResult]:
-    """Stream the estimation from OpenAI (`stream=True` with usage): yield content deltas,
-    return the result built from the finish reason and the final usage chunk."""
-    model = settings.llm_model
-    api_key = settings.openai_api_key.get_secret_value()  # validated by Settings
-    request = _openai_request(model, transcription, use_examples)
+    """One streamed LiteLLM call: yield text deltas, return the result built from the finish
+    reason and the final usage chunk."""
+    provider, model = settings.llm_provider, settings.llm_model
+    kwargs = _call_kwargs(settings, transcription, use_examples, stream=True)
     transcription_chars = len(transcription.strip())
-    _log_request_started("openai", model, use_examples, transcription_chars, streamed=True)
+    _log_request_started(provider, model, use_examples, transcription_chars, streamed=True)
 
     progress = _StreamProgress(start=time.perf_counter())
     try:
-        stream = _openai_client(api_key).chat.completions.create(
-            **request, stream=True, stream_options={"include_usage": True}
-        )
-    except openai.APIError as e:
-        raise _upstream_failure(
-            e, openai, provider="openai", model=model, start=progress.start
-        ) from e
+        stream = _completion(**kwargs)
+    except UPSTREAM_EXCEPTIONS as e:
+        raise _upstream_failure(e, provider=provider, model=model, start=progress.start) from e
+    progress.provider_request_id = (
+        _request_id(stream) if hasattr(stream, "_hidden_params") else None
+    )
 
     parts: list[str] = []
     refusal: list[str] = []
@@ -807,13 +689,12 @@ def _stream_with_openai(
     usage = None
     try:
         for chunk in stream:
-            progress.provider_request_id = progress.provider_request_id or chunk.id
-            progress.model_snapshot = progress.model_snapshot or chunk.model
-            if chunk.usage is not None:  # the last chunk, with `choices == []`
+            progress.model_snapshot = progress.model_snapshot or getattr(chunk, "model", None)
+            if getattr(chunk, "usage", None) is not None:
                 usage = chunk.usage
-            for choice in chunk.choices:
+            for choice in chunk.choices or []:
                 delta = choice.delta
-                if delta is not None and delta.refusal:
+                if delta is not None and getattr(delta, "refusal", None):
                     refusal.append(delta.refusal)  # never yielded as estimation text
                 if delta is not None and delta.content:
                     progress.received(delta.content)
@@ -824,26 +705,24 @@ def _stream_with_openai(
     except GeneratorExit:
         _log_cancelled(
             progress,
-            provider="openai",
+            provider=provider,
             model=model,
             use_examples=use_examples,
             transcription_chars=transcription_chars,
-            input_usage=None,  # usage only arrives in the final chunk
         )
         raise
-    except (openai.APIError, httpx2.TransportError) as e:
-        raise _upstream_failure(
-            e, openai, provider="openai", model=model, start=progress.start
-        ) from e
+    except UPSTREAM_EXCEPTIONS as e:
+        raise _upstream_failure(e, provider=provider, model=model, start=progress.start) from e
     finally:
         stream.close()
 
     if usage is None:
         error = LLMUpstreamError("The stream ended without usage.", retryable=True)
-        _log_request_failed(error, error, provider="openai", model=model, start=progress.start)
+        _log_request_failed(error, error, provider=provider, model=model, start=progress.start)
         raise error
+    progress.provider_request_id = _request_id(stream) or progress.provider_request_id
     call = CallInfo(
-        provider="openai",
+        provider=provider,
         model=model,
         model_snapshot=progress.model_snapshot,
         provider_request_id=progress.provider_request_id,
@@ -853,15 +732,14 @@ def _stream_with_openai(
         streamed=True,
         first_token_ms=progress.first_token_ms,
     )
-    incomplete, tokens = _openai_outcome(finish_reason, "".join(refusal), usage)
     return _build_result(
         "".join(parts),
         call=call,
-        incomplete=incomplete,
+        incomplete=_incomplete(finish_reason, "".join(refusal)),
         use_examples=use_examples,
         evaluate=evaluate,
         response_cache=response_cache,
-        **tokens,
+        **_normalised_usage(usage),
     )
 
 
@@ -899,27 +777,13 @@ class EstimationStream:
 # --------------------------------------------------------------------------- entry points
 
 
-@dataclass(frozen=True)
-class Provider:
-    """A provider's two call modes: one response, or text deltas plus the final result."""
-
-    generate: Callable[..., EstimationResult]
-    stream: Callable[..., Generator[str, None, EstimationResult]]
-
-
-# Provider name (LLM_PROVIDER) -> its implementation.
-PROVIDERS: dict[str, Provider] = {
-    "anthropic": Provider(generate=_generate_with_anthropic, stream=_stream_with_anthropic),
-    "openai": Provider(generate=_generate_with_openai, stream=_stream_with_openai),
-}
-
-
 def _api_key_var(provider: str) -> str:
     return f"{provider.upper()}_API_KEY"
 
 
 def _has_api_key(settings: Settings, provider: str) -> bool:
-    return getattr(settings, f"{provider}_api_key", None) is not None
+    info = PROVIDERS.get(provider)
+    return info is not None and getattr(settings, info.key_field, None) is not None
 
 
 def available_providers(settings: Settings) -> list[str]:
@@ -972,17 +836,17 @@ def _resolve_settings(settings: Settings, provider_name: str, model: str | None)
 
 def _prepare(
     transcription: str, settings: Settings | None, provider: str | None, model: str | None
-) -> tuple[Settings, Provider]:
-    """Checks shared by both entry points, done before any client is created."""
+) -> Settings:
+    """Checks shared by both entry points, done before any request: the settings for this
+    request (effective provider and model)."""
     settings = settings or get_settings()
     build_user_message(transcription)  # validate before choosing a provider
     name = provider or settings.llm_provider
-    implementation = PROVIDERS.get(name)
-    if implementation is None:
+    if name not in PROVIDERS:
         raise UnsupportedProviderError(
             f"LLM provider '{name}' is not implemented; available: {', '.join(PROVIDERS)}."
         )
-    return _resolve_settings(settings, name, model), implementation
+    return _resolve_settings(settings, name, model)
 
 
 # --------------------------------------------------------------------------- response cache
@@ -1178,11 +1042,11 @@ def generate_estimation(
         LLMUpstreamError: the LLM API failed (see `retryable`).
         IncompleteEstimationError: the model returned no usable estimation.
     """
-    settings, implementation = _prepare(transcription, settings, provider, model)
+    settings = _prepare(transcription, settings, provider, model)
     plan = _plan_cache(transcription, settings, use_examples, use_cache)
     if plan.status == "hit":
         return _hit_result(plan, evaluate=evaluate, streamed=False)
-    result = implementation.generate(
+    result = _generate(
         transcription,
         settings,
         use_examples=use_examples,
@@ -1218,14 +1082,14 @@ def stream_estimation(
         LLMUpstreamError: the LLM API failed, when opening or partway (see `retryable`).
         IncompleteEstimationError: the model returned no usable estimation.
     """
-    settings, implementation = _prepare(transcription, settings, provider, model)
+    settings = _prepare(transcription, settings, provider, model)
     # The cache is looked up now, with the other checks: a hit is known before the first
     # delta, and a slow cache never shows as a stall inside the stream.
     start = time.perf_counter()
     plan = _plan_cache(transcription, settings, use_examples, use_cache)
     if plan.status == "hit":
         return EstimationStream(_replay_hit(plan, evaluate, start))
-    deltas = implementation.stream(
+    deltas = _stream(
         transcription,
         settings,
         use_examples=use_examples,

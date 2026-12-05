@@ -1,10 +1,22 @@
-"""Plain test helpers (no fixtures): settings builders, fake responses, fake clients, SDK errors."""
+"""Plain test helpers (no fixtures): settings builders, fake LiteLLM responses, streams and
+errors, log events, fake Redis."""
 
+import json
+import os
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, Self
+from typing import Any
 
-import httpx2
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+import httpx
+import litellm
+from litellm import Choices, Message, ModelResponse, Usage
+from litellm.types.utils import (
+    Delta,
+    ModelResponseStream,
+    PromptTokensDetailsWrapper,
+    StreamingChoices,
+)
 from pydantic import SecretStr
 
 from app.config import Settings
@@ -32,6 +44,25 @@ def make_openai_settings(**overrides: Any) -> Settings:
 
 
 # --------------------------------------------------------------------------- fake responses
+#
+# The service calls LiteLLM (`llm_service._completion`), so these build LiteLLM objects shaped
+# as LiteLLM returns them: `prompt_tokens` INCLUDES the cache-read and cache-write tokens, and
+# `finish_reason` is OpenAI-style. The helpers keep their provider-flavoured arguments.
+
+ANTHROPIC_FINISH = {"end_turn": "stop", "max_tokens": "length", "refusal": "content_filter"}
+
+
+def _usage(prompt: int, completion: int, cache_read: int, cache_write: int | None) -> Usage:
+    return Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=prompt + completion,
+        cache_read_input_tokens=cache_read,
+        cache_creation_input_tokens=cache_write or 0,
+        prompt_tokens_details=PromptTokensDetailsWrapper(
+            cached_tokens=cache_read, cache_write_tokens=cache_write
+        ),
+    )
 
 
 def anthropic_response(
@@ -39,27 +70,34 @@ def anthropic_response(
     *,
     stop_reason: str = "end_turn",
     blocks: list | None = None,
-    stop_details: Any = None,
     input_tokens: int = 300,
     output_tokens: int = 1500,
     cache_read: int = 6400,
     cache_write: int = 0,
-) -> SimpleNamespace:
-    content = blocks if blocks is not None else [SimpleNamespace(type="text", text=text)]
-    usage = SimpleNamespace(
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cache_read_input_tokens=cache_read,
-        cache_creation_input_tokens=cache_write,
-    )
-    return SimpleNamespace(
-        content=content,
-        stop_reason=stop_reason,
-        stop_details=stop_details,
-        usage=usage,
+) -> ModelResponse:
+    """An Anthropic answer as LiteLLM returns it (thinking blocks go to `reasoning_content`)."""
+    if blocks is not None:
+        text = "".join(b.text for b in blocks if b.type == "text")
+        thinking = "".join(getattr(b, "thinking", "") for b in blocks if b.type == "thinking")
+    else:
+        thinking = None
+    message = Message(content=text, role="assistant", reasoning_content=thinking or None)
+    response = ModelResponse(
+        id="msg_test",
         model="snapshot",
-        _request_id="req_test",
+        choices=[
+            Choices(
+                index=0,
+                finish_reason=ANTHROPIC_FINISH.get(stop_reason, stop_reason),
+                message=message,
+            )
+        ],
+        usage=_usage(
+            input_tokens + cache_read + cache_write, output_tokens, cache_read, cache_write
+        ),
     )
+    response._hidden_params = {"additional_headers": {"llm_provider-request-id": "req_test"}}
+    return response
 
 
 def openai_response(
@@ -71,58 +109,99 @@ def openai_response(
     cached: int = 6656,
     cache_write: int | None = None,
     completion_tokens: int = 900,
-) -> SimpleNamespace:
-    details = SimpleNamespace(cached_tokens=cached, cache_write_tokens=cache_write)
-    usage = SimpleNamespace(
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
-        prompt_tokens_details=details,
+) -> ModelResponse:
+    """An OpenAI answer as LiteLLM returns it (`prompt_tokens` includes the cached tokens)."""
+    message = Message(content=content, role="assistant")
+    message.refusal = refusal
+    usage = _usage(prompt_tokens, completion_tokens, cached, cache_write)
+    usage.cache_read_input_tokens = None  # OpenAI reports cache use only in the details
+    usage.cache_creation_input_tokens = None
+    return ModelResponse(
+        id="chatcmpl_test",
+        model="gpt-snapshot",
+        choices=[Choices(index=0, finish_reason=finish_reason, message=message)],
+        usage=usage,
     )
-    message = SimpleNamespace(content=content, refusal=refusal)
-    choice = SimpleNamespace(finish_reason=finish_reason, message=message)
-    return SimpleNamespace(choices=[choice], usage=usage, id="chatcmpl_test", model="gpt-snapshot")
 
 
-# --------------------------------------------------------------------------- fake clients
+# --------------------------------------------------------------------------- fake LiteLLM
 
 
-class FakeLLMClient:
-    """Records `create(**kwargs)` and `stream(**kwargs)` calls; returns `result` or raises it if
-    it is an exception.
-
-    Exposes `client.messages.create` / `client.messages.stream` (Anthropic) and
-    `client.chat.completions.create` (OpenAI). For streaming, `result` is a fake stream:
-    `FakeAnthropicStream` (returned by `stream()`) or `FakeOpenAIStream` (returned by
-    `create(stream=True, ...)`).
-    """
+class FakeCompletion:
+    """Stands in for `litellm.completion`: records each call's kwargs and returns `result`, or
+    raises it if it is an exception. For streaming, `result` is a fake stream."""
 
     def __init__(self, result: Any):
         self.result = result
         self.calls: list[dict[str, Any]] = []
-        self.messages = self
-        self.chat = self
-        self.completions = self
 
-    def create(self, **kwargs: Any) -> Any:
+    def __call__(self, **kwargs: Any) -> Any:
         self.calls.append(kwargs)
         if isinstance(self.result, BaseException):
             raise self.result
         return self.result
 
-    def stream(self, **kwargs: Any) -> Any:
-        return self.create(**kwargs)
+
+FakeLLMClient = FakeCompletion  # the name the tests used for the SDK fakes
 
 
 # --------------------------------------------------------------------------- fake streams
 
 
-class FakeAnthropicStream:
-    """Stands in for the SDK's `MessageStream` (and its manager): a context manager with
-    `text_stream`, `get_final_message()`, `current_message_snapshot`, `request_id`, `close()`.
+def _chunk(choices: list, *, model: str, chunk_id: str, usage: Any = None) -> ModelResponseStream:
+    chunk = ModelResponseStream(id=chunk_id, model=model, choices=choices)
+    if usage is not None:
+        chunk.usage = usage
+    return chunk
 
-    `error` is raised by `text_stream` after `error_after` deltas. `closed` records whether
-    the stream was closed (by `close()` or by leaving the `with` block).
-    """
+
+def _stream_choice(content=None, refusal_part=None, finish=None) -> StreamingChoices:
+    delta = Delta(content=content)
+    if refusal_part is not None:
+        delta.refusal = refusal_part
+    return StreamingChoices(index=0, delta=delta, finish_reason=finish)
+
+
+class FakeLiteLLMStream:
+    """Stands in for LiteLLM's `CustomStreamWrapper`: iterable chunks, `close()`, and the
+    provider request ID in `_hidden_params`. `error` is raised after `error_after` chunks;
+    `closed` records `close()`; `started` whether iteration began."""
+
+    def __init__(
+        self,
+        chunks: list[Any],
+        *,
+        error: BaseException | None = None,
+        error_after: int = 0,
+        request_id: str | None = None,
+    ):
+        self.chunks = chunks
+        self.error = error
+        self.error_after = error_after
+        self.closed = False
+        self.started = False
+        self.id = chunks[0].id if chunks else None
+        self._hidden_params = (
+            {"additional_headers": {"llm_provider-request-id": request_id}} if request_id else {}
+        )
+
+    def __iter__(self):
+        self.started = True
+        for i, item in enumerate(self.chunks):
+            if self.error is not None and i == self.error_after:
+                raise self.error
+            yield item
+        if self.error is not None and self.error_after >= len(self.chunks):
+            raise self.error
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeAnthropicStream(FakeLiteLLMStream):
+    """An Anthropic stream through LiteLLM: text deltas, then a chunk with the finish reason,
+    then the usage chunk, all taken from `final` (an `anthropic_response`). `error` is raised
+    after `error_after` text deltas."""
 
     def __init__(
         self,
@@ -134,38 +213,13 @@ class FakeAnthropicStream:
     ):
         self.deltas = deltas
         self.final = final if final is not None else anthropic_response("".join(deltas))
-        self.error = error
-        self.error_after = error_after
-        self.request_id = "req_stream"
-        self.started = False  # message_start received: input usage known
-        self.closed = False
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self.closed = True
-
-    def close(self) -> None:
-        self.closed = True
-
-    @property
-    def text_stream(self):
-        self.started = True
-        for i, delta in enumerate(self.deltas):
-            if self.error is not None and i == self.error_after:
-                raise self.error
-            yield delta
-        if self.error is not None and self.error_after >= len(self.deltas):
-            raise self.error
-
-    @property
-    def current_message_snapshot(self) -> Any:
-        assert self.started  # like the SDK: no snapshot before the first event
-        return SimpleNamespace(model=self.final.model, usage=self.final.usage)
-
-    def get_final_message(self) -> Any:
-        return self.final
+        model, finish = self.final.model, self.final.choices[0].finish_reason
+        chunks = [
+            _chunk([_stream_choice(content=d)], model=model, chunk_id="chatcmpl-a") for d in deltas
+        ]
+        chunks.append(_chunk([_stream_choice(finish=finish)], model=model, chunk_id="chatcmpl-a"))
+        chunks.append(_chunk([], model=model, chunk_id="chatcmpl-a", usage=self.final.usage))
+        super().__init__(chunks, error=error, error_after=error_after, request_id="req_stream")
 
 
 def openai_chunks(
@@ -174,52 +228,23 @@ def openai_chunks(
     finish_reason: str | None = "stop",
     usage: Any = "default",
     refusal: list[str] | None = None,
-) -> list[SimpleNamespace]:
-    """The chunk sequence of an OpenAI stream with `include_usage`: content (and refusal)
-    deltas, a chunk with the finish reason, then a usage chunk with `choices == []`.
-    `usage=None` leaves the usage chunk out."""
-
-    def chunk(choices: list, chunk_usage: Any = None) -> SimpleNamespace:
-        return SimpleNamespace(
-            id="chatcmpl_stream", model="gpt-snapshot", choices=choices, usage=chunk_usage
-        )
-
-    def choice(content=None, refusal_part=None, finish=None) -> SimpleNamespace:
-        delta = SimpleNamespace(content=content, refusal=refusal_part)
-        return SimpleNamespace(delta=delta, finish_reason=finish)
-
-    chunks = [chunk([choice(content=d)]) for d in deltas]
-    chunks += [chunk([choice(refusal_part=r)]) for r in refusal or []]
-    chunks.append(chunk([choice(finish=finish_reason)]))
+) -> list[ModelResponseStream]:
+    """The chunk sequence of an OpenAI stream with `include_usage`, as LiteLLM yields it:
+    content (and refusal) deltas, a chunk with the finish reason, then a usage chunk with
+    `choices == []`. `usage=None` leaves the usage chunk out."""
+    kw = {"model": "gpt-snapshot", "chunk_id": "chatcmpl_stream"}
+    chunks = [_chunk([_stream_choice(content=d)], **kw) for d in deltas]
+    chunks += [_chunk([_stream_choice(refusal_part=r)], **kw) for r in refusal or []]
+    chunks.append(_chunk([_stream_choice(finish=finish_reason)], **kw))
     if usage == "default":
         usage = openai_response().usage
     if usage is not None:
-        chunks.append(chunk([], usage))
+        chunks.append(_chunk([], usage=usage, **kw))
     return chunks
 
 
-class FakeOpenAIStream:
-    """Stands in for the SDK's `Stream[ChatCompletionChunk]`: iterable, with `close()`.
-
-    `error` is raised after `error_after` chunks; `closed` records `close()`.
-    """
-
-    def __init__(
-        self, chunks: list[Any], *, error: BaseException | None = None, error_after: int = 0
-    ):
-        self.chunks = chunks
-        self.error = error
-        self.error_after = error_after
-        self.closed = False
-
-    def __iter__(self):
-        for i, item in enumerate(self.chunks):
-            if self.error is not None and i == self.error_after:
-                raise self.error
-            yield item
-
-    def close(self) -> None:
-        self.closed = True
+class FakeOpenAIStream(FakeLiteLLMStream):
+    """An OpenAI stream through LiteLLM (no request-ID header: the chunk ID is used)."""
 
 
 # --------------------------------------------------------------------------- log events
@@ -231,34 +256,64 @@ def events(caplog: Any, name: str | None = None) -> list[dict[str, Any]]:
     return [e for e in found if name is None or e.get("event") == name]
 
 
-# --------------------------------------------------------------------------- SDK errors
+# --------------------------------------------------------------------------- LiteLLM errors
+
+_ERRORS_BY_STATUS = {
+    400: litellm.BadRequestError,
+    401: litellm.AuthenticationError,
+    403: litellm.PermissionDeniedError,
+    404: litellm.NotFoundError,
+    429: litellm.RateLimitError,
+    500: litellm.InternalServerError,
+    503: litellm.ServiceUnavailableError,
+}
 
 
 def status_error(
-    sdk_error_cls: type,
+    error_cls: type | None,
     status_code: int,
     *,
     message: str = "boom",
     body: Any = None,
     url: str = "https://api.test/v1",
     headers: dict[str, str] | None = None,
+    provider: str = "anthropic",
 ):
-    """Build an SDK APIStatusError subclass instance (anthropic or openai) for a given status."""
-    request = httpx2.Request("POST", url)
-    response = httpx2.Response(
+    """A LiteLLM exception for an HTTP status, as LiteLLM raises it for a provider error.
+
+    The class follows the status (`error_cls` is only documentation at the call sites). The
+    provider's error body is embedded in the message, as
+    LiteLLM does, so codes such as `insufficient_quota` can be found in it.
+    """
+    request = httpx.Request("POST", url)
+    response = httpx.Response(
         status_code,
         request=request,
         headers={"request-id": "req_x", "x-request-id": "req_x", **(headers or {})},
     )
-    return sdk_error_cls(message, response=response, body=body)
+    text = message if body is None else f"{message} {json.dumps(body)}"
+    # The status decides the class (each LiteLLM class carries a fixed status code).
+    cls = _ERRORS_BY_STATUS.get(status_code)
+    if cls is None:
+        return litellm.APIError(
+            status_code, text, llm_provider=provider, model="m", request=request, response=response
+        )
+    if cls is litellm.BadRequestError or cls is litellm.NotFoundError:
+        return cls(text, model="m", llm_provider=provider, response=response)
+    return cls(text, llm_provider=provider, model="m", response=response)
 
 
-def timeout_error(sdk: Any):
-    return sdk.APITimeoutError(request=httpx2.Request("POST", "https://api.test/v1"))
+def timeout_error(_sdk: Any = None):
+    return litellm.Timeout("Request timed out.", model="m", llm_provider="anthropic")
 
 
-def connection_error(sdk: Any):
-    return sdk.APIConnectionError(request=httpx2.Request("POST", "https://api.test/v1"))
+def connection_error(_sdk: Any = None):
+    return litellm.APIConnectionError(
+        "Connection error.",
+        llm_provider="anthropic",
+        model="m",
+        request=httpx.Request("POST", "https://api.test/v1"),
+    )
 
 
 # --------------------------------------------------------------------------- response cache

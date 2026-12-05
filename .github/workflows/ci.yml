@@ -62,7 +62,7 @@ jobs:
 
       - name: requirements.txt matches uv.lock
         run: |
-          uv export --no-hashes --no-emit-project --no-dev --format requirements-txt -o requirements.txt
+          uv export --no-emit-project --no-dev --format requirements-txt -o requirements.txt
           git diff --exit-code requirements.txt || {
             echo "::error::requirements.txt is out of sync with uv.lock. Regenerate it with the uv export command in CLAUDE.md."
             exit 1

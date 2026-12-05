@@ -25,10 +25,11 @@ from typing import TextIO
 
 import structlog
 
-# Levels: our `app.*` loggers follow LOG_LEVEL; everything else stays at WARNING, except
-# the SDK loggers that report automatic retries at INFO ("Retrying request to ... in N s").
+# Levels: our `app.*` loggers follow LOG_LEVEL; everything else stays at WARNING.
 THIRD_PARTY_LEVEL = logging.WARNING
-RETRY_LOGGERS = ("anthropic._base_client", "openai._base_client")
+# LiteLLM attaches its own stream handler to these loggers at import (and lets them propagate
+# too): their handlers are removed so they render once, through the shared formatter.
+LITELLM_LOGGERS = ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy")
 # uvicorn's own loggers are routed to the root handler; its access log is replaced by the
 # middleware's `request_completed` event.
 UVICORN_LOGGERS = ("uvicorn", "uvicorn.error")
@@ -106,8 +107,11 @@ def configure_logging(app_env: str, log_level: str, *, stream: TextIO | None = N
     root.setLevel(THIRD_PARTY_LEVEL)
 
     logging.getLogger("app").setLevel(log_level)
-    for name in RETRY_LOGGERS:
-        logging.getLogger(name).setLevel(logging.INFO)
+    for name in LITELLM_LOGGERS:
+        litellm_logger = logging.getLogger(name)
+        litellm_logger.handlers.clear()
+        litellm_logger.setLevel(THIRD_PARTY_LEVEL)
+        litellm_logger.propagate = True
     for name in UVICORN_LOGGERS:
         uvicorn_logger = logging.getLogger(name)
         uvicorn_logger.handlers.clear()

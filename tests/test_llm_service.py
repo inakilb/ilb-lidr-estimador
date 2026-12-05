@@ -3,8 +3,9 @@
 import re
 from types import SimpleNamespace
 
-import anthropic
+import httpx
 import httpx2
+import litellm
 import openai
 import pytest
 from pydantic import SecretStr
@@ -87,13 +88,32 @@ def test_anthropic_request_shape(fake_anthropic):
     client = fake_anthropic()
     result = svc.generate_estimation(TRANSCRIPTION, make_settings())
     call = client.calls[0]
-    assert call["model"] == "claude-haiku-4-5" and call["max_tokens"] == 16000
-    assert call["system"] == [
-        {"type": "text", "text": svc.build_system_prompt(), "cache_control": {"type": "ephemeral"}}
-    ]
-    assert len(call["messages"]) == 1 and call["messages"][0]["role"] == "user"
-    assert TRANSCRIPTION in call["messages"][0]["content"]
-    assert not {"temperature", "top_p", "top_k", "output_config", "thinking"} & set(call)
+    assert call["model"] == "anthropic/claude-haiku-4-5" and call["max_tokens"] == 16000
+    assert call["api_key"] == FAKE_ANTHROPIC_KEY
+    assert (call["timeout"], call["num_retries"]) == (60.0, 2)
+    system, user = call["messages"]
+    assert system == {
+        "role": "system",
+        "content": [
+            {
+                "type": "text",
+                "text": svc.build_system_prompt(),
+                "cache_control": {"type": "ephemeral"},
+            }
+        ],
+    }
+    assert user["role"] == "user" and TRANSCRIPTION in user["content"]
+    assert not {
+        "temperature",
+        "top_p",
+        "top_k",
+        "output_config",
+        "thinking",
+        "reasoning_effort",
+        "max_completion_tokens",
+        "prompt_cache_key",
+        "stream",
+    } & set(call)
     assert (result.model, result.provider) == ("claude-haiku-4-5", "anthropic")
 
 
@@ -135,7 +155,7 @@ def test_unknown_model_has_no_extras_and_no_cost(fake_anthropic):
     "response",
     [
         anthropic_response(stop_reason="max_tokens"),
-        anthropic_response(stop_reason="refusal", stop_details=SimpleNamespace(category="cyber")),
+        anthropic_response(stop_reason="refusal"),
         anthropic_response(text="   "),
     ],
     ids=["truncated", "refused", "empty"],
@@ -153,7 +173,9 @@ def test_openai_request_shape(fake_openai):
     client = fake_openai()
     result = svc.generate_estimation(TRANSCRIPTION, make_openai_settings())
     call = client.calls[0]
-    assert call["model"] == "gpt-4o-mini" and call["max_completion_tokens"] == 16000
+    assert call["model"] == "openai/gpt-4o-mini" and call["max_completion_tokens"] == 16000
+    assert call["api_key"] == FAKE_OPENAI_KEY
+    assert (call["timeout"], call["num_retries"]) == (60.0, 2)
     assert call["prompt_cache_key"] == svc.OPENAI_PROMPT_CACHE_KEY
     assert [m["role"] for m in call["messages"]] == ["system", "user"]
     assert call["messages"][0]["content"] == svc.build_system_prompt()
@@ -238,27 +260,25 @@ ERROR_CASES = [
     # (sdk, exception factory, expected retryable, expected status)
     (
         "anthropic",
-        lambda: status_error(anthropic.RateLimitError, 429, message=f"x {FAKE_ANTHROPIC_KEY}"),
+        lambda: status_error(litellm.RateLimitError, 429, message=f"x {FAKE_ANTHROPIC_KEY}"),
         True,
         429,
     ),
-    ("anthropic", lambda: status_error(anthropic.InternalServerError, 500), True, 500),
-    ("anthropic", lambda: status_error(anthropic.APIStatusError, 529), True, 529),
+    ("anthropic", lambda: status_error(litellm.InternalServerError, 500), True, 500),
+    ("anthropic", lambda: status_error(litellm.APIError, 529), True, 529),
     (
         "anthropic",
-        lambda: status_error(
-            anthropic.AuthenticationError, 401, message=f"bad {FAKE_ANTHROPIC_KEY}"
-        ),
+        lambda: status_error(litellm.AuthenticationError, 401, message=f"bad {FAKE_ANTHROPIC_KEY}"),
         False,
         401,
     ),
-    ("anthropic", lambda: status_error(anthropic.PermissionDeniedError, 403), False, 403),
-    ("anthropic", lambda: status_error(anthropic.NotFoundError, 404), False, 404),
-    ("anthropic", lambda: status_error(anthropic.BadRequestError, 400), False, 400),
+    ("anthropic", lambda: status_error(litellm.PermissionDeniedError, 403), False, 403),
+    ("anthropic", lambda: status_error(litellm.NotFoundError, 404), False, 404),
+    ("anthropic", lambda: status_error(litellm.BadRequestError, 400), False, 400),
     (
         "anthropic",
         lambda: status_error(
-            anthropic.BadRequestError,
+            litellm.BadRequestError,
             400,
             message="Your credit balance is too low.",
             body=QUOTA_ANTHROPIC_BODY,
@@ -266,12 +286,12 @@ ERROR_CASES = [
         False,
         400,
     ),
-    ("anthropic", lambda: timeout_error(anthropic), True, None),
-    ("anthropic", lambda: connection_error(anthropic), True, None),
+    ("anthropic", lambda: timeout_error(), True, None),
+    ("anthropic", lambda: connection_error(), True, None),
     (
         "openai",
         lambda: status_error(
-            openai.RateLimitError,
+            litellm.RateLimitError,
             429,
             body={"error": {"message": "Rate limit", "code": "rate_limit_exceeded"}},
         ),
@@ -280,20 +300,20 @@ ERROR_CASES = [
     ),
     (
         "openai",
-        lambda: status_error(openai.RateLimitError, 429, message="quota", body=QUOTA_OPENAI_BODY),
+        lambda: status_error(litellm.RateLimitError, 429, message="quota", body=QUOTA_OPENAI_BODY),
         False,
         429,
     ),
-    ("openai", lambda: status_error(openai.InternalServerError, 503), True, 503),
+    ("openai", lambda: status_error(litellm.InternalServerError, 503), True, 503),
     (
         "openai",
-        lambda: status_error(openai.AuthenticationError, 401, message=f"bad {FAKE_OPENAI_KEY}"),
+        lambda: status_error(litellm.AuthenticationError, 401, message=f"bad {FAKE_OPENAI_KEY}"),
         False,
         401,
     ),
-    ("openai", lambda: status_error(openai.NotFoundError, 404), False, 404),
-    ("openai", lambda: timeout_error(openai), True, None),
-    ("openai", lambda: connection_error(openai), True, None),
+    ("openai", lambda: status_error(litellm.NotFoundError, 404), False, 404),
+    ("openai", lambda: timeout_error(), True, None),
+    ("openai", lambda: connection_error(), True, None),
 ]
 ERROR_IDS = [
     "anthropic-429",
@@ -329,7 +349,7 @@ def test_sdk_errors_mapped(fake_anthropic, fake_openai, sdk, make_error, retryab
     error = exc.value
     assert error.retryable is retryable and error.status_code == status
     assert FAKE_ANTHROPIC_KEY not in str(error) and FAKE_OPENAI_KEY not in str(error)
-    assert isinstance(error.__cause__, (anthropic.APIError, openai.APIError))
+    assert isinstance(error.__cause__, openai.OpenAIError)  # every LiteLLM exception is one
 
 
 @pytest.mark.parametrize(
@@ -338,13 +358,13 @@ def test_sdk_errors_mapped(fake_anthropic, fake_openai, sdk, make_error, retryab
         (
             "openai",
             lambda: status_error(
-                openai.RateLimitError, 429, message="quota", body=QUOTA_OPENAI_BODY
+                litellm.RateLimitError, 429, message="quota", body=QUOTA_OPENAI_BODY
             ),
         ),
         (
             "anthropic",
             lambda: status_error(
-                anthropic.BadRequestError,
+                litellm.BadRequestError,
                 400,
                 message="Your credit balance is too low.",
                 body=QUOTA_ANTHROPIC_BODY,
@@ -407,7 +427,9 @@ def test_default_prompt_unchanged_by_the_option():
 def test_anthropic_without_examples(fake_anthropic):
     client = fake_anthropic()
     result = svc.generate_estimation(TRANSCRIPTION, make_settings(), use_examples=False)
-    assert client.calls[0]["system"][0]["text"] == svc.build_system_prompt(use_examples=False)
+    assert client.calls[0]["messages"][0]["content"][0]["text"] == svc.build_system_prompt(
+        use_examples=False
+    )
     assert result.use_examples is False
 
 
@@ -424,7 +446,9 @@ def test_model_override_within_provider(fake_anthropic):
     client = fake_anthropic()
     result = svc.generate_estimation(TRANSCRIPTION, make_settings(), model="claude-haiku-5-5")
     call = client.calls[0]
-    assert call["model"] == "claude-haiku-5-5" and call["output_config"] == {"effort": "low"}
+    assert call["model"] == "anthropic/claude-haiku-5-5" and call["output_config"] == {
+        "effort": "low"
+    }
     assert result.model == "claude-haiku-5-5"
     assert result.estimated_cost_usd == pytest.approx(
         (300 * 0.10 + 1500 * 0.50 + 6400 * 0.01) / 1e6, abs=1e-6
@@ -455,7 +479,7 @@ def test_provider_override_uses_its_default_model(fake_anthropic, fake_openai):
     anthropic_client, openai_client = fake_anthropic(), fake_openai()
     result = svc.generate_estimation(TRANSCRIPTION, both_keys(), provider="openai")
     assert anthropic_client.calls == []
-    assert openai_client.calls[0]["model"] == "gpt-4o-mini"
+    assert openai_client.calls[0]["model"] == "openai/gpt-4o-mini"
     assert result.provider == "openai" and result.model == "gpt-4o-mini"
 
 
@@ -463,21 +487,21 @@ def test_provider_override_with_a_model(fake_openai):
     client = fake_openai()
     svc.generate_estimation(TRANSCRIPTION, both_keys(), provider="openai", model="gpt-6-luna")
     call = client.calls[0]
-    assert call["model"] == "gpt-6-luna" and call["reasoning_effort"] == "low"
+    assert call["model"] == "openai/gpt-6-luna" and call["reasoning_effort"] == "low"
 
 
 def test_configured_provider_keeps_llm_model(fake_anthropic):
     client = fake_anthropic()
     settings = both_keys(llm_model="claude-haiku-5-5")
     svc.generate_estimation(TRANSCRIPTION, settings, provider="anthropic")
-    assert client.calls[0]["model"] == "claude-haiku-5-5"
+    assert client.calls[0]["model"] == "anthropic/claude-haiku-5-5"
 
 
 def test_other_provider_ignores_llm_model(fake_openai):
     client = fake_openai()
     settings = both_keys(llm_model="claude-haiku-5-5")
     svc.generate_estimation(TRANSCRIPTION, settings, provider="openai")
-    assert client.calls[0]["model"] == "gpt-4o-mini"
+    assert client.calls[0]["model"] == "openai/gpt-4o-mini"
 
 
 def test_model_checked_against_the_requested_provider(fake_openai):
@@ -593,6 +617,8 @@ def test_anthropic_stream_sends_the_same_request(fake_anthropic, use_examples, m
         )
     )
     created, streamed = client.calls
+    assert streamed.pop("stream") is True
+    assert streamed.pop("stream_options") == {"include_usage": True}
     assert created == streamed
 
 
@@ -698,7 +724,7 @@ def test_empty_stream_is_incomplete(fake_anthropic):
 
 
 def test_error_when_opening_the_stream(fake_anthropic, caplog):
-    fake_anthropic(status_error(anthropic.RateLimitError, 429))
+    fake_anthropic(status_error(litellm.RateLimitError, 429))
     stream = svc.stream_estimation(TRANSCRIPTION, make_settings())
     with pytest.raises(svc.LLMUpstreamError) as info:
         _drain(stream)
@@ -709,7 +735,7 @@ def test_error_when_opening_the_stream(fake_anthropic, caplog):
 @pytest.mark.parametrize("sdk_error", ["api", "transport"])
 def test_anthropic_error_partway(fake_anthropic, caplog, sdk_error):
     error = (
-        status_error(anthropic.InternalServerError, 529)
+        status_error(litellm.InternalServerError, 529)
         if sdk_error == "api"
         else httpx2.RemoteProtocolError("peer closed connection")
     )
@@ -723,7 +749,7 @@ def test_anthropic_error_partway(fake_anthropic, caplog, sdk_error):
 
 
 def test_openai_error_partway(fake_openai, caplog):
-    fake = FakeOpenAIStream(openai_chunks(DELTAS), error=connection_error(openai), error_after=2)
+    fake = FakeOpenAIStream(openai_chunks(DELTAS), error=connection_error(), error_after=2)
     fake_openai(fake)
     stream = svc.stream_estimation(TRANSCRIPTION, make_openai_settings())
     deltas, _error = _drain_until(stream, svc.LLMUpstreamError)
@@ -765,3 +791,53 @@ def test_close_after_the_end_does_nothing(fake_anthropic, caplog):
     stream.close()
     assert stream.result is not None
     assert not events(caplog, "estimation_cancelled")
+
+
+# --------------------------------------------------------------------------- LiteLLM gateway
+
+
+def test_anthropic_usage_with_cache_write(fake_anthropic):
+    """LiteLLM's prompt_tokens includes the cache write: only the rest is input."""
+    fake_anthropic(anthropic_response(input_tokens=59, cache_read=0, cache_write=6736))
+    result = svc.generate_estimation(TRANSCRIPTION, make_settings())
+    assert (result.input_tokens, result.cache_creation_input_tokens) == (59, 6736)
+    assert result.cache_read_input_tokens == 0
+    assert result.estimated_cost_usd == pytest.approx(
+        (59 * 1.00 + 1500 * 5.00 + 6736 * 1.25) / 1e6, abs=1e-6
+    )
+
+
+def test_openai_usage_with_cache_write(fake_openai):
+    """GPT-6 Luna reports cache writes in prompt_tokens_details."""
+    fake_openai(openai_response(prompt_tokens=5695, cached=0, cache_write=5692))
+    result = svc.generate_estimation(TRANSCRIPTION, make_openai_settings(llm_model="gpt-6-luna"))
+    assert (result.input_tokens, result.cache_creation_input_tokens) == (3, 5692)
+    assert result.cache_read_input_tokens == 0
+
+
+def test_transport_error_partway_is_retryable(fake_anthropic, caplog):
+    fake = FakeAnthropicStream(DELTAS, error=httpx.ReadError("connection cut"), error_after=1)
+    fake_anthropic(fake)
+    stream = svc.stream_estimation(TRANSCRIPTION, make_settings())
+    deltas, error = _drain_until(stream, svc.LLMUpstreamError)
+    assert deltas == DELTAS[:1]
+    assert error.retryable is True and "lost" in str(error)
+    assert fake.closed
+
+
+def test_litellm_configured_safely():
+    import os
+
+    assert os.environ.get("LITELLM_LOCAL_MODEL_COST_MAP") == "True"
+    assert litellm.telemetry is False and litellm.drop_params is False
+    assert litellm.suppress_debug_info is True
+    assert not litellm.callbacks and not litellm.success_callback
+
+
+def test_key_passed_per_call_not_through_the_environment(fake_anthropic, monkeypatch):
+    import os
+
+    client = fake_anthropic()
+    svc.generate_estimation(TRANSCRIPTION, make_settings())
+    assert client.calls[0]["api_key"] == FAKE_ANTHROPIC_KEY
+    assert "ANTHROPIC_API_KEY" not in os.environ and "OPENAI_API_KEY" not in os.environ

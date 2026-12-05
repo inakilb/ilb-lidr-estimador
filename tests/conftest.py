@@ -66,25 +66,39 @@ def repo_root() -> Path:
 
 
 @pytest.fixture
-def fake_anthropic(monkeypatch: pytest.MonkeyPatch):
-    """Install a fake Anthropic client; call `fake_anthropic(result)` to set what it returns."""
+def fake_llm(monkeypatch: pytest.MonkeyPatch) -> dict[str, FakeLLMClient]:
+    """Replace the service's LiteLLM seam with fakes chosen by the model prefix
+    (`anthropic/...`, `openai/...`). A provider with no fake installed fails the test."""
+    fakes: dict[str, FakeLLMClient] = {}
+
+    def completion(**kwargs: Any) -> Any:
+        prefix = kwargs["model"].split("/", 1)[0]
+        if prefix not in fakes:
+            raise AssertionError(f"unexpected LLM call to provider {prefix!r}")
+        return fakes[prefix](**kwargs)
+
+    monkeypatch.setattr(llm_service, "_completion", completion)
+    return fakes
+
+
+@pytest.fixture
+def fake_anthropic(fake_llm):
+    """Install a fake Anthropic answer; call `fake_anthropic(result)` to set what it returns."""
 
     def install(result: Any = None) -> FakeLLMClient:
-        client = FakeLLMClient(anthropic_response() if result is None else result)
-        monkeypatch.setattr(llm_service, "_anthropic_client", lambda api_key: client)
-        return client
+        fake_llm["anthropic"] = FakeLLMClient(anthropic_response() if result is None else result)
+        return fake_llm["anthropic"]
 
     return install
 
 
 @pytest.fixture
-def fake_openai(monkeypatch: pytest.MonkeyPatch):
-    """Install a fake OpenAI client; call `fake_openai(result)` to set what it returns."""
+def fake_openai(fake_llm):
+    """Install a fake OpenAI answer; call `fake_openai(result)` to set what it returns."""
 
     def install(result: Any = None) -> FakeLLMClient:
-        client = FakeLLMClient(openai_response() if result is None else result)
-        monkeypatch.setattr(llm_service, "_openai_client", lambda api_key: client)
-        return client
+        fake_llm["openai"] = FakeLLMClient(openai_response() if result is None else result)
+        return fake_llm["openai"]
 
     return install
 

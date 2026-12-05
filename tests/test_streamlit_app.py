@@ -5,7 +5,7 @@ import logging
 import re
 from datetime import datetime
 
-import anthropic
+import litellm
 import pytest
 import streamlit
 from streamlit.runtime.scriptrunner_utils.exceptions import StopException
@@ -74,7 +74,7 @@ def page_text(at: AppTest) -> str:
 
 
 def user_message(call: dict) -> str:
-    (message,) = call["messages"]
+    _system, message = call["messages"]
     assert message["role"] == "user"
     return message["content"]
 
@@ -107,7 +107,7 @@ def test_transcription_is_estimated_with_the_cag_prompt(configured, fake_anthrop
     assert at.chat_message[1].markdown[0].value == ESTIMATION_1
 
     (call,) = client.calls
-    assert call["system"][0]["text"] == llm_service.build_system_prompt()
+    assert call["messages"][0]["content"][0]["text"] == llm_service.build_system_prompt()
     assert user_message(call) == llm_service.build_user_message(TRANSCRIPTION_1)
 
 
@@ -232,7 +232,7 @@ def test_missing_key_is_reported_without_llm_call(fake_anthropic):
     ],
 )
 def test_upstream_error_keeps_the_chat_usable(configured, fake_anthropic, status_code, expected):
-    client = fake_anthropic(status_error(anthropic.APIStatusError, status_code))
+    client = fake_anthropic(status_error(litellm.APIError, status_code))
     at = submit(run_app(), TRANSCRIPTION_1)
     (error,) = at.chat_message[1].error
     assert expected in error.value
@@ -248,7 +248,7 @@ def test_upstream_error_keeps_the_chat_usable(configured, fake_anthropic, status
 
 
 def test_error_partway_discards_the_partial_text(configured, fake_anthropic):
-    error = status_error(anthropic.InternalServerError, 529)
+    error = status_error(litellm.InternalServerError, 529)
     fake = streamed(ESTIMATION_1, error=error, error_after=1)
     client = fake_anthropic(fake)
     at = submit(run_app(), TRANSCRIPTION_1)
@@ -286,7 +286,7 @@ def test_unsupported_provider_is_an_error(configured, monkeypatch, fake_anthropi
 
 def test_errors_expose_neither_key_nor_transcription(configured, fake_anthropic, caplog):
     caplog.set_level(logging.DEBUG)
-    fake_anthropic(status_error(anthropic.APIStatusError, 500, message="upstream exploded"))
+    fake_anthropic(status_error(litellm.APIError, 500, message="upstream exploded"))
     at = submit(run_app(), TRANSCRIPTION_1)
 
     errors = "\n".join(e.value for e in at.error)
@@ -400,7 +400,7 @@ def test_latest_turn_failed_keeps_previous_metrics(configured, fake_anthropic):
         streamed(ESTIMATION_1, final=anthropic_response(ESTIMATION_1, output_tokens=777))
     )
     at = submit(run_app(), TRANSCRIPTION_1)
-    client.result = status_error(anthropic.APIStatusError, 529)
+    client.result = status_error(litellm.APIError, 529)
     at = submit(at, TRANSCRIPTION_2)
     assert "no produjo una estimación" in sidebar_text(at)
     assert metric_values(at)["Tokens de salida"] == "777"
@@ -521,7 +521,7 @@ def test_other_provider_applied(both_keys, fake_anthropic, fake_openai):
 
     assert anthropic_client.calls == []
     (call,) = openai_client.calls
-    assert call["model"] == "gpt-4o-mini"
+    assert call["model"] == "openai/gpt-4o-mini"
     assert at.chat_message[1].markdown[0].value == "## Estimación: OpenAI"
     metrics = at.session_state["turns"][0]["reply"]["metrics"]
     assert metrics["provider"] == "openai" and metrics["model"] == "gpt-4o-mini"
@@ -537,8 +537,10 @@ def test_options_reach_the_service(configured, fake_anthropic):
     at = submit(at, TRANSCRIPTION_1)
 
     (call,) = client.calls
-    assert call["model"] == "claude-haiku-5-5"
-    assert call["system"][0]["text"] == llm_service.build_system_prompt(use_examples=False)
+    assert call["model"] == "anthropic/claude-haiku-5-5"
+    assert call["messages"][0]["content"][0]["text"] == llm_service.build_system_prompt(
+        use_examples=False
+    )
     metrics = at.session_state["turns"][0]["reply"]["metrics"]
     assert metrics["model"] == "claude-haiku-5-5"
     assert metrics["use_examples"] is False
@@ -606,7 +608,7 @@ def test_report_button_after_the_stream_and_after_a_rerun(configured, fake_anthr
 
 
 def test_no_report_for_failed_turns(configured, fake_anthropic):
-    fake_anthropic(status_error(anthropic.APIStatusError, 400))
+    fake_anthropic(status_error(litellm.APIError, 400))
     at = submit(run_app(), TRANSCRIPTION_1)
     at = submit(at, "demasiado corta")
     assert not [b for m in at.chat_message for b in m.get("download_button")]
@@ -626,7 +628,7 @@ def test_comparison_disabled_with_no_estimation(configured):
 def test_comparison_of_the_session(configured, fake_anthropic, downloads):
     client = fake_anthropic(streamed(ESTIMATION_1))
     at = submit(run_app(), TRANSCRIPTION_1)
-    client.result = status_error(anthropic.APIStatusError, 400)
+    client.result = status_error(litellm.APIError, 400)
     at = submit(at, TRANSCRIPTION_2)
     client.result = streamed(ESTIMATION_2)
     at = submit(at, TRANSCRIPTION_1)

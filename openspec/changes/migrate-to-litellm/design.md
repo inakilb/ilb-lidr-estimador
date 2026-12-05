@@ -88,7 +88,7 @@ def _completion(**kwargs: Any) -> Any:
   Anthropic's refusal category (`stop_details.category`) is no longer available, so the refused message becomes generic. That is the only wording change, and only in a log and error message.
 - **Text:** `choice.message.content`, which never includes thinking. LiteLLM puts thinking in `reasoning_content`, which is ignored.
 - **`CallInfo`:**
-  - `model_snapshot` from `response.model`;
+  - `model_snapshot` from `response.model` (for streams, from the chunks, which carry the requested name: `claude-haiku-4-5` rather than `claude-haiku-4-5-20251001`; verified live);
   - `provider_request_id` from `_hidden_params["additional_headers"]["llm_provider-request-id"]`, else `response.id`;
   - `stop_reason` = the normalised `finish_reason`.
 - **Cost:** stays `estimate_cost_usd()` from the catalog. LiteLLM's `response_cost` is ignored, so the catalog stays the single source of prices.
@@ -186,7 +186,7 @@ exclude-newer-package = { litellm = "7 days" }
 
 - **[A future malicious LiteLLM release]** → An exact pin with lock hashes, the bad versions excluded, a 7-day cooldown before any upgrade, and hashes for pip users. LiteLLM still runs with the API keys in the process, as any provider client would. Rotate keys if a compromise is ever reported for the pinned version.
 - **[LiteLLM lags behind a provider parameter (the opposite of the independence wanted)]** → `drop_params=False` makes a dropped parameter fail loudly. The request-shape tests and the live check catch a regression on upgrade.
-- **[The image roughly doubles (about 229 MB to about 450–480 MB)]** → Accepted. The README states the new size. No functional impact.
+- **[The image almost triples (from about 229 MB to 669 MB, measured)]** → Accepted. The README states the new size. No functional impact.
 - **[Cancelled Anthropic streams lose their input usage in the logs]** → Documented spec change. The provider console still has the exact cost, through `provider_request_id`.
 - **[LiteLLM changes its usage or `finish_reason` mapping in a later version]** → The normalisation is covered by tests built on LiteLLM's own types, and the live check verifies it end to end. Upgrades are deliberate (exact pin).
 - **[Retry log lines disappear]** → The final failure is still logged once. The retry count is unchanged (2).

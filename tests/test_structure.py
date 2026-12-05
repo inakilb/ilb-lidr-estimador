@@ -104,7 +104,9 @@ def test_declared_dependencies():
     runtime = _names(pyproject["project"]["dependencies"])
     required = {"fastapi", "uvicorn", "pydantic-settings", "python-dotenv"}
     assert required <= runtime, f"missing runtime dependencies: {required - runtime}"
-    assert runtime & {"openai", "anthropic"}, "no LLM SDK declared"
+    # One LLM call path (LiteLLM); openai stays declared (LiteLLM uses it; course setup lists it).
+    assert {"litellm", "openai"} <= runtime
+    assert "anthropic" not in runtime, "Anthropic is reached through LiteLLM"
 
     # The chat UI: group `ui`, installed by default (uv sync, requirements.txt), not in the image.
     assert "redis" in runtime, "the response cache client must be a runtime dependency"
@@ -118,6 +120,32 @@ def test_declared_dependencies():
 
 def test_requirements_txt_includes_the_ui():
     lines = (REPO_ROOT / "requirements.txt").read_text().splitlines()
-    for package in ("streamlit", "markdown", "redis"):
+    for package in ("litellm", "streamlit", "markdown", "redis"):
         assert any(line.startswith(f"{package}==") for line in lines), package
-    assert not any(line.startswith("fakeredis==") for line in lines)
+    for package in ("fakeredis", "anthropic"):
+        assert not any(line.startswith(f"{package}==") for line in lines), package
+
+
+COMPROMISED_LITELLM = {"1.82.7", "1.82.8", "1.107.0"}
+
+
+def test_requirements_txt_has_hashes():
+    text = (REPO_ROOT / "requirements.txt").read_text()
+    pins = [line for line in text.splitlines() if "==" in line and not line.startswith("#")]
+    assert pins and "--hash=sha256:" in text
+    # Every pinned package is followed by its hashes (pip then verifies all of them).
+    assert text.count("==") <= text.count("--hash=sha256:")
+
+
+def test_litellm_pinned_safely():
+    import tomllib
+
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
+    (pin,) = [d for d in pyproject["project"]["dependencies"] if d.startswith("litellm")]
+    assert pin.startswith("litellm=="), "litellm must be pinned to one exact version"
+    assert pin.split("==")[1] not in COMPROMISED_LITELLM
+    uv = pyproject["tool"]["uv"]
+    (constraint,) = [c for c in uv["constraint-dependencies"] if c.startswith("litellm")]
+    for version in COMPROMISED_LITELLM:
+        assert f"!={version}" in constraint
+    assert uv["exclude-newer-package"]["litellm"] == "7 days"

@@ -76,5 +76,5 @@ None.
   - `tests/helpers.py`, `tests/conftest.py`, and the tests that build provider responses or errors (`test_llm_service.py`, `test_logging.py`, `test_streamlit_app.py`, `test_cache.py`, `test_structure.py`, `test_ci_workflow.py` if needed);
   - README.md, CLAUDE.md.
 - **API, chat, cache and reports: no change.** The same requests, results, statuses and messages.
-- **Docker:** the API image grows from about 229 MB to about 450–480 MB (LiteLLM and its dependencies are about 307 MB installed). No Dockerfile change.
+- **Docker:** the API image grows from about 229 MB to 669 MB (measured; LiteLLM and its dependencies are about 307 MB installed). No Dockerfile change.
 - **Cost:** none. The same requests and the same prompt caching. Verification needs a few real calls (about $0.05).

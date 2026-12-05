@@ -29,10 +29,9 @@ def no_llm(monkeypatch):
     import app.services.llm_service as svc
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("an LLM client was created")
+        raise AssertionError("an LLM call was made")
 
-    monkeypatch.setattr(svc, "_anthropic_client", forbidden)
-    monkeypatch.setattr(svc, "_openai_client", forbidden)
+    monkeypatch.setattr(svc, "_completion", forbidden)
 
 
 def test_swagger_and_openapi_metadata(api_client):
