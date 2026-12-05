@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the CAG estimation service: how the prompt is built (estimator role, rules, Spanish output, the static examples), how the transcription is passed as data, the single LiteLLM call path (usage normalisation, finish reasons, safe configuration), prompt caching, the provider registry (Anthropic with Haiku 4.5 by default and Haiku 5.5 supported, OpenAI with gpt-4o-mini by default and GPT-6 Luna supported, with per-model request options, and a per-request provider and model override), the result with normalized usage, cost, timing and response cache status, error handling, and the streaming entry point (`stream_estimation()`), which sends the same request and returns the same result as the non-streaming one.
+Defines the CAG estimation service: how the prompt is built (estimator role, rules, Spanish output, the static examples), how the transcription is passed as data, the single LiteLLM call path (usage normalisation, finish reasons, safe configuration), prompt caching, the provider registry (Anthropic with Haiku 4.5 by default and Haiku 5.5 supported, OpenAI with gpt-4o-mini by default and GPT-6 Luna supported, with per-model request options, and a per-request provider and model override), the result with normalized usage, cost, timing, response cache status and fallback record (see `provider-fallback`), error handling, and the streaming entry point (`stream_estimation()`), which sends the same request and returns the same result as the non-streaming one.
 
 ## Requirements
 
@@ -188,11 +188,12 @@ A successful call SHALL return an `EstimationResult` with:
 - `llm_duration_ms`: the duration of the provider call, measured with a monotonic clock (for a stream, until its last event); `None` on a response cache hit;
 - `first_token_ms`: for a streamed call, the time from the start of the call to the first text delta; `None` for a non-streamed call;
 - `cache_status`: `hit`, `miss`, `bypass`, `disabled` or `unavailable` (`response-cache`);
-- `cache_saved`: on a hit, the stored call's usage, cost, `llm_duration_ms`, `first_token_ms` and `cached_at`; `None` otherwise.
+- `cache_saved`: on a hit, the stored call's usage, cost, `llm_duration_ms`, `first_token_ms` and `cached_at`; `None` otherwise;
+- `fallback`: when a fallback provider answered (`provider-fallback`), the requested provider and model, the requested target's failure reason, and every failed attempt in order (`provider`, `model`, `reason`); `None` otherwise. `provider` and `model` are then the ones that answered.
 
 #### Scenario: Successful estimation
 
-- **WHEN** the model finishes normally (`stop_reason` is `end_turn`)
+- **WHEN** the model finishes normally (`finish_reason` is `stop`)
 - **THEN** the result has a non-empty `estimation`, `model` `claude-haiku-4-5`, `provider` `anthropic`, the token counts, a positive `estimated_cost_usd` and a non-negative `llm_duration_ms`
 
 #### Scenario: Evaluation attached
@@ -214,6 +215,11 @@ A successful call SHALL return an `EstimationResult` with:
 
 - **WHEN** no cache is configured
 - **THEN** the result is as before, with `cache_status` `disabled` and `cache_saved` `None`
+
+#### Scenario: Result of a fallback
+
+- **WHEN** the requested provider fails with an eligible error and the fallback answers
+- **THEN** `provider` and `model` are the fallback's, usage and cost are the fallback call's, and `fallback` names the requested provider and model, the reason and the failed attempts
 
 ### Requirement: Error handling
 

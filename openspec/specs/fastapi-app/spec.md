@@ -41,7 +41,7 @@ The application SHALL expose `GET /health`, which answers 200 with a JSON body c
 - `status`: `ok` when the configuration is valid, `degraded` when it is not;
 - `version`;
 - `environment`: the value of `APP_ENV`;
-- `llm`: an object with `provider` and `model`, or `null` when the configuration is invalid;
+- `llm`: an object with `provider`, `model` and `fallbacks` (the configured primary's fallback list, in order, each entry with `provider` and `model`; empty when `LLM_PROVIDERS` sets no fallback), or `null` when the configuration is invalid;
 - `cache`: `ok` when the response cache answers a ping, `unavailable` when it is configured but does not answer, `disabled` when `REDIS_URL` is empty; absent when the configuration is invalid;
 - `detail`: only when degraded, a description of the configuration problem.
 
@@ -71,6 +71,11 @@ An unavailable cache SHALL NOT make `status` `degraded`, because estimations sti
 
 - **WHEN** `GET /health` is requested
 - **THEN** no request is sent to any LLM provider
+
+#### Scenario: Fallback configured
+
+- **WHEN** `LLM_PROVIDER=anthropic` and `LLM_PROVIDERS=anthropic,openai` are set with both keys
+- **THEN** `llm.fallbacks` is `[{"provider": "openai", "model": "gpt-4o-mini"}]`; without `LLM_PROVIDERS`, `llm.fallbacks` is `[]`
 
 ### Requirement: Root redirect
 
