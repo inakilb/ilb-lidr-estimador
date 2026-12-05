@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the application's structured logging with structlog: one event with named fields per line (JSON in production, console otherwise) shared by the app, uvicorn and the LLM SDKs; the events the service logs (including costs of incomplete answers and provider failures); the request ID that ties a request's events together; logging of unexpected errors; and the rule that API keys and transcriptions are never logged.
+Defines the application's structured logging with structlog: one event with named fields per line (JSON in production, console otherwise) shared by the app, uvicorn and LiteLLM; the events the service logs (including costs of incomplete answers and provider failures); the request ID that ties a request's events together; logging of unexpected errors; and the rule that API keys and transcriptions are never logged.
 
 ## Requirements
 
@@ -27,7 +27,7 @@ The application SHALL log at least these events:
 | `estimation_generated` | INFO | `provider`, `model`, `model_snapshot`, `provider_request_id`, `stop_reason`, `use_examples`, `streamed`, `transcription_chars`, `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `cost_usd`, `llm_duration_ms`, `first_token_ms` (null when not streamed) |
 | `estimation_evaluated` | INFO | `is_estimation`, `score`, `failed` |
 | `estimation_incomplete` | WARNING | the same fields as `estimation_generated`, plus `reason` (`truncated`, `refused` or `empty`) |
-| `estimation_cancelled` | WARNING | `provider`, `model`, `model_snapshot`, `provider_request_id`, `use_examples`, `transcription_chars`, `output_chars` (text received before closing), `first_token_ms` (null if no text arrived), `llm_duration_ms` (until closing), `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` (known for Anthropic from the start of the stream, null for OpenAI), `output_tokens` (always null: not reported before the end), `cost_usd_known` (cost of the known tokens only, a lower bound of the billed cost; null when no token count is known) |
+| `estimation_cancelled` | WARNING | `provider`, `model`, `model_snapshot`, `provider_request_id`, `use_examples`, `transcription_chars`, `output_chars` (text received before closing), `first_token_ms` (null if no text arrived), `llm_duration_ms` (until closing), `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens` (null for both providers: usage arrives only at the end of a stream), `cost_usd_known` (null: no token count is known before the end) |
 | `llm_request_failed` | WARNING | `provider`, `model`, `error_type` (the service error class), `retryable`, `upstream_status` (when the provider returned one), `retry_after` (when given), `error`, `llm_duration_ms` |
 | `estimation_failed` | WARNING | `status_code`, `error_type`, and `error` (the message) only for errors the service did not already log (an unsupported model or provider) |
 
@@ -45,27 +45,22 @@ A provider failure SHALL produce exactly one `llm_request_failed` event (in the 
 
 #### Scenario: Cost logged for an incomplete answer
 
-- **WHEN** the provider's answer is truncated (`max_tokens` or `length`), refused, or empty
+- **WHEN** the provider's answer is truncated (`length`), refused, or empty
 - **THEN** an `estimation_incomplete` event is logged with the token counts, `cost_usd` and `reason`, before the 502 is returned
 
 #### Scenario: Provider failure logged once
 
 - **WHEN** the provider returns 429 with `Retry-After: 30`
-- **THEN** one `llm_request_failed` event is logged with `upstream_status` 429 and `retry_after` 30, and one `estimation_failed` event with `status_code` 503
+- **THEN** one `llm_request_failed` event is logged with `upstream_status` 429 and `retry_after` 30 when LiteLLM exposes the header, and one `estimation_failed` event with `status_code` 503
 
 #### Scenario: Cancelled stream logged
 
 - **WHEN** a streamed estimation is closed by its consumer before it ends
 - **THEN** one `estimation_cancelled` event is logged with `output_chars`, `provider_request_id` and `llm_duration_ms`, and no `estimation_generated` event
 
-#### Scenario: Known usage of a cancelled Anthropic stream
+#### Scenario: Cancelled stream has no estimated usage
 
-- **WHEN** an Anthropic stream that reported 300 input tokens and 6,400 cache-read tokens at its start is closed before it ends
-- **THEN** `estimation_cancelled` has those token counts, `output_tokens` null, and `cost_usd_known` equal to the cost of the input-side tokens alone
-
-#### Scenario: Cancelled OpenAI stream
-
-- **WHEN** an OpenAI stream is closed before its usage chunk
+- **WHEN** an Anthropic or OpenAI stream is closed before its usage chunk
 - **THEN** `estimation_cancelled` has null token counts and a null `cost_usd_known`, and no estimated values
 
 ### Requirement: Renderer by environment
@@ -84,22 +79,22 @@ With `APP_ENV=production`, each log line SHALL be a single JSON object. With any
 
 ### Requirement: One format for all loggers
 
-Logs from the standard library's `logging`, including uvicorn's server logs and the Anthropic and OpenAI SDKs, SHALL be rendered with the same processors and renderer as the application's own events. `LOG_LEVEL` SHALL set the level of the `app` loggers. Third-party loggers SHALL default to WARNING, except `anthropic._base_client` and `openai._base_client`, which SHALL be at INFO so the SDKs' automatic retries ("Retrying request to … in N seconds") are visible.
+Logs from the standard library's `logging`, including uvicorn's server logs and LiteLLM's logs, SHALL be rendered with the same processors and renderer as the application's own events. `LOG_LEVEL` SHALL set the level of the `app` loggers. Third-party loggers, LiteLLM's included, SHALL default to WARNING, so its debug and info output stays out of the application log.
 
 #### Scenario: Third-party log in JSON
 
 - **WHEN** `APP_ENV=production` and a standard-library logger outside `app` (for example `uvicorn.error`) logs a warning
 - **THEN** the line is a JSON object with the same keys as the application's events
 
-#### Scenario: SDK debug output stays quiet
+#### Scenario: Library debug output stays quiet
 
 - **WHEN** `LOG_LEVEL=DEBUG`
-- **THEN** `app` loggers emit DEBUG events, and the `anthropic`, `openai` and `httpx2` loggers still filter below WARNING
+- **THEN** `app` loggers emit DEBUG events, and the LiteLLM, `openai` and `httpx` loggers still filter below WARNING
 
-#### Scenario: SDK retry visible
+#### Scenario: LiteLLM warning in the shared format
 
-- **WHEN** the Anthropic SDK retries a request after a 529 and logs it at INFO on `anthropic._base_client`
-- **THEN** the retry appears in the output, in the shared format, with the request's `request_id`
+- **WHEN** LiteLLM logs a warning while a request is handled
+- **THEN** it appears in the shared format, with the request's `request_id`
 
 ### Requirement: Request ID
 
