@@ -3,6 +3,7 @@
 import json
 import logging
 
+import litellm
 import pytest
 import redis
 from pydantic import SecretStr
@@ -299,3 +300,58 @@ def test_cache_events(redis_fake, fake_anthropic, caplog):
         assert secret not in text
     full_key = svc._request_cache_key(TRANSCRIPTION, settings, True)
     assert full_key not in text
+
+
+# --------------------------------------------------------------------------- provider fallback
+
+
+def fallback_settings(**overrides):
+    from helpers import FAKE_OPENAI_KEY
+
+    return cached_settings(
+        llm_providers=["anthropic", "openai"],
+        openai_api_key=SecretStr(FAKE_OPENAI_KEY),
+        **overrides,
+    )
+
+
+def test_fallback_answer_stored_under_the_answering_provider(
+    redis_fake, fake_anthropic, fake_openai
+):
+    anthropic_client = fake_anthropic(_overloaded())
+    fake_openai()
+    settings = fallback_settings()
+    result = svc.generate_estimation(TRANSCRIPTION, settings)
+    assert result.provider == "openai" and result.cache_status == "miss"
+
+    openai_key = svc._request_cache_key(
+        TRANSCRIPTION,
+        settings.model_copy(update={"llm_provider": "openai", "llm_model": "gpt-4o-mini"}),
+        True,
+    )
+    anthropic_key = svc._request_cache_key(TRANSCRIPTION, settings, True)
+    assert set(stored_entries(redis_fake)) == {openai_key}
+    assert anthropic_key not in stored_entries(redis_fake)
+
+    # The next identical request tries Anthropic first again.
+    anthropic_client.result = anthropic_response(FIRST)
+    again = svc.generate_estimation(TRANSCRIPTION, settings)
+    assert again.provider == "anthropic" and again.fallback is None
+    assert len(anthropic_client.calls) == 2
+
+
+def test_fallback_served_from_the_cache(redis_fake, fake_anthropic, fake_openai):
+    fake_anthropic(_overloaded())
+    openai_client = fake_openai()
+    settings = fallback_settings()
+    svc.generate_estimation(TRANSCRIPTION, settings, provider="openai")  # stores OpenAI's entry
+    result = svc.generate_estimation(TRANSCRIPTION, settings)  # Anthropic fails -> cached OpenAI
+    assert len(openai_client.calls) == 1
+    assert result.cache_status == "hit" and result.estimated_cost_usd == 0.0
+    assert result.provider == "openai" and result.fallback.requested_provider == "anthropic"
+
+
+def _overloaded():
+    from helpers import status_error
+
+    return status_error(litellm.APIError, 529)

@@ -42,6 +42,14 @@ When the configured provider is overloaded, rate-limited, out of credit, or reje
 - **Implementation:**
   - a small loop over the attempts, around the existing `_generate` / `_stream` calls, not the LiteLLM Router;
   - `LLMUpstreamError` gains a `reason` code that the loop uses to decide.
+- **Bug fix found during implementation:** `tenacity==9.2.1` becomes a pinned runtime dependency.
+  - LiteLLM's retries (`num_retries=2`, since `migrate-to-litellm`) need it, but LiteLLM 1.111.0 does not declare it. So every provider error became a generic `Exception` (a 500 in the API) instead of `LLMUpstreamError`.
+  - The fallback depends on those errors, and the live check exposed it.
+  - A regression test now runs simulated errors through the real `litellm.completion`.
+- **Second fix found during implementation:** `LITELLM_MODE=PRODUCTION` is set before LiteLLM is imported (service and test helpers).
+  - In its default `DEV` mode, LiteLLM loads `.env` into `os.environ` at import, API keys included.
+  - That contradicts reading `.env` only through `app.config`, and it leaked a `.env` value into the test collection.
+  - Covered by a regression test that imports the service in a fresh interpreter next to a `.env`.
 - **Docs and configuration files:**
   - `.env.example`, README (configuration, fallback section, chat, logs), CLAUDE.md;
   - Compose needs no change: it reads `.env`.
@@ -81,7 +89,7 @@ Out of scope:
 - Changed:
   - `app/config.py`, `app/services/llm_service.py`, `app/schemas/estimation.py`, `app/main.py`;
   - `streamlit_app.py`, `app/report.py`;
-  - `.env.example`;
+  - `.env.example`, `pyproject.toml`, `uv.lock`, `requirements.txt` (`tenacity`);
   - tests for each touched module;
   - README.md, CLAUDE.md.
 - **API:** two additive response fields (`fallback` in the estimation response, `llm.fallbacks` in `/health`). No request change.

@@ -35,6 +35,7 @@ from app.report import (
     es_number,
     estimation_filename,
     estimation_report,
+    fallback_note,
 )
 from app.schemas.estimation import (
     MAX_TRANSCRIPTION_CHARS,
@@ -54,6 +55,7 @@ from app.services.llm_service import (
     available_providers,
     build_system_prompt,
     default_model,
+    fallback_order,
     stream_estimation,
 )
 
@@ -124,6 +126,19 @@ def estimation_metrics(result: EstimationResult, created_at: datetime) -> dict[s
         "cache_status": result.cache_status,
         "cached_at": result.cache_saved.cached_at if result.cache_saved else None,
         "saved_cost_usd": result.cache_saved.estimated_cost_usd if result.cache_saved else None,
+        # Fallback (LLM_PROVIDERS): what was requested and what failed; provider and model above
+        # are the ones that answered.
+        "fallback_from_provider": result.fallback.requested_provider if result.fallback else None,
+        "fallback_from_model": result.fallback.requested_model if result.fallback else None,
+        "fallback_reason": result.fallback.reason if result.fallback else None,
+        "fallback_attempts": (
+            [
+                {"provider": a.provider, "model": a.model, "reason": a.reason}
+                for a in result.fallback.attempts
+            ]
+            if result.fallback
+            else None
+        ),
     }
 
 
@@ -295,6 +310,9 @@ def _reply_footer(transcription: str, reply: Message, index: int) -> None:
     metrics = reply.get("metrics")
     if not metrics:
         return
+    note = fallback_note(metrics)
+    if note:
+        st.caption(f"{note}.")
     if metrics.get("cache_status") == "hit":
         stored = cached_at_local(metrics)
         when = f" · guardada el {stored:%d/%m/%Y %H:%M}" if stored else ""
@@ -372,6 +390,9 @@ def render_metrics(box: Any, turns: list[Turn]) -> None:
             )
         if metrics.get("cache_status"):
             st.caption(f"Caché de respuestas: {cache_label(metrics)}")
+        note = fallback_note(metrics)
+        if note:
+            st.caption(f"{note}.")
         if metrics["score"] is not None:
             failed = metrics["failed_checks"]
             detail = f" (falla: {', '.join(failed)})" if failed else ""
@@ -421,6 +442,14 @@ def render_options() -> Options:
             )
             st.caption(f"Configurado en `.env`: {settings.llm_provider} · `{settings.llm_model}`")
             cache_enabled = bool(settings.redis_url)
+            order = fallback_order(settings, provider)
+            if order:
+                st.caption("Respaldo: " + " → ".join(f"{name} · {model}" for name, model in order))
+            else:
+                st.caption(
+                    "Sin respaldo: define `LLM_PROVIDERS` en `.env` (por ejemplo "
+                    "`anthropic,openai`) para probar otro proveedor si este falla."
+                )
             missing = [name for name in PROVIDERS if name not in providers]
             if missing:
                 st.caption(

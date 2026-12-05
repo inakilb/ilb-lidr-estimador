@@ -65,7 +65,7 @@ def test_health_ok(monkeypatch, no_llm):
         "status": "ok",
         "version": "0.1.0",
         "environment": "testing",
-        "llm": {"provider": "anthropic", "model": "claude-haiku-4-5"},
+        "llm": {"provider": "anthropic", "model": "claude-haiku-4-5", "fallbacks": []},
         "cache": "disabled",
     }
 
@@ -84,6 +84,19 @@ def test_health_reports_the_cache(monkeypatch, no_llm, connected, state):
     assert body["status"] == "ok" and body["cache"] == state
     text = response.text
     assert FAKE_REDIS_URL not in text and FAKE_REDIS_PASSWORD not in text
+
+
+def test_health_shows_the_fallback_list(monkeypatch, no_llm):
+    from helpers import FAKE_OPENAI_KEY
+
+    settings = make_settings(
+        llm_providers=["anthropic", "openai"], openai_api_key=SecretStr(FAKE_OPENAI_KEY)
+    )
+    monkeypatch.setattr(main, "get_settings", lambda: settings)
+    with TestClient(main.app) as client:
+        llm = client.get("/health").json()["llm"]
+    assert llm["fallbacks"] == [{"provider": "openai", "model": "gpt-4o-mini"}]
+    assert FAKE_OPENAI_KEY not in str(llm)
 
 
 def test_health_degraded_with_invalid_configuration(monkeypatch, no_llm):

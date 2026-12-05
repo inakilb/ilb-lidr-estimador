@@ -22,6 +22,7 @@ from app.logging_config import configure_logging, get_logger
 from app.middleware import RequestIDMiddleware
 from app.routers import estimations
 from app.services.cache import CacheUnavailable, get_cache
+from app.services.llm_service import fallback_order
 
 APP_VERSION = "0.1.0"  # keep in sync with pyproject.toml
 API_PREFIX = "/api/v1"
@@ -90,11 +91,22 @@ app.include_router(estimations.router, prefix=API_PREFIX)
 # --------------------------------------------------------------------------- health
 
 
+class FallbackTarget(BaseModel):
+    """A provider of the fallback list, with the model it uses."""
+
+    provider: str = Field(examples=["openai"])
+    model: str = Field(examples=["gpt-4o-mini"])
+
+
 class LLMInfo(BaseModel):
-    """Configured LLM provider and model."""
+    """Configured LLM provider and model, and its fallback list (LLM_PROVIDERS)."""
 
     provider: str = Field(examples=["anthropic"])
     model: str = Field(examples=["claude-haiku-4-5"])
+    fallbacks: list[FallbackTarget] = Field(
+        default_factory=list,
+        description="Providers tried, in order, when the configured one fails; empty = none.",
+    )
 
 
 class HealthResponse(BaseModel):
@@ -144,7 +156,14 @@ def health() -> HealthResponse:
         status="ok",
         version=APP_VERSION,
         environment=settings.app_env,
-        llm=LLMInfo(provider=settings.llm_provider, model=settings.llm_model),
+        llm=LLMInfo(
+            provider=settings.llm_provider,
+            model=settings.llm_model,
+            fallbacks=[
+                FallbackTarget(provider=provider, model=model)
+                for provider, model in fallback_order(settings)
+            ],
+        ),
         cache=_cache_state(settings),
     )
 

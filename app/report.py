@@ -100,6 +100,46 @@ def _date(moment: datetime | None) -> str:
     return moment.strftime("%d/%m/%Y %H:%M:%S") if moment else MISSING
 
 
+# Why a provider failed before another answered (LLMUpstreamError.reason), in Spanish.
+FALLBACK_REASON_LABELS = {
+    "rate_limited": "límite de peticiones",
+    "server_error": "error del servidor o sobrecarga",
+    "timeout": "tiempo de espera agotado",
+    "connection": "error de conexión",
+    "quota_exhausted": "sin crédito",
+    "auth_error": "error de autenticación",
+}
+
+
+def _fallback_attempts(metrics: dict[str, Any]) -> list[dict[str, str]]:
+    attempts = metrics.get("fallback_attempts")
+    if attempts:
+        return list(attempts)
+    if metrics.get("fallback_from_provider"):
+        return [
+            {
+                "provider": metrics["fallback_from_provider"],
+                "model": metrics.get("fallback_from_model") or MISSING,
+                "reason": metrics.get("fallback_reason") or "",
+            }
+        ]
+    return []
+
+
+def fallback_note(metrics: dict[str, Any]) -> str | None:
+    """ "Respondida por openai · gpt-4o-mini: anthropic · claude-haiku-4-5 no respondió (…)",
+    or None when the requested provider answered."""
+    attempts = _fallback_attempts(metrics)
+    if not attempts:
+        return None
+    failed = ", ".join(
+        f"{a['provider']} · {a['model']} ({FALLBACK_REASON_LABELS.get(a['reason'], a['reason'])})"
+        for a in attempts
+    )
+    verb = "no respondió" if len(attempts) == 1 else "no respondieron"
+    return f"Respondida por {metrics.get('provider')} · {metrics.get('model')}: {failed} {verb}"
+
+
 def cache_label(metrics: dict[str, Any]) -> str:
     """The cache status in Spanish; "—" for estimations stored before the cache existed."""
     return CACHE_LABELS.get(metrics.get("cache_status") or "", MISSING)
@@ -261,6 +301,12 @@ def _metric(label: str, value: str) -> str:
 def _section(entry: ReportEntry, *, heading: str, level: int, anchor: str | None = None) -> str:
     """One estimation: options, metrics, rendered estimation and collapsed transcription."""
     m = entry.metrics
+    attempts = _fallback_attempts(m)
+    fallback_tags = []
+    if attempts:
+        first = attempts[0]
+        reason = FALLBACK_REASON_LABELS.get(first["reason"], first["reason"])
+        fallback_tags.append(f"respaldo de {first['provider']} · {first['model']} ({reason})")
     tags = "".join(
         f'<span class="tag">{escape(text)}</span>'
         for text in (
@@ -269,6 +315,7 @@ def _section(entry: ReportEntry, *, heading: str, level: int, anchor: str | None
             _examples_label(m),
             _evaluation_label(m),
             f"caché: {cache_label(m)}",
+            *fallback_tags,
         )
     )
     metrics = "".join(
@@ -327,11 +374,14 @@ def comparison_report(
     for number, entry in enumerate(entries, start=1):
         m = entry.metrics
         moment = _created_at(m)
+        provider_cell = str(m.get("provider", MISSING))
+        if _fallback_attempts(m):
+            provider_cell += " (respaldo)"
         cells = [
             f'<td class="num"><a href="#estimacion-{number}">{number}</a></td>',
             f"<td>{escape(moment.strftime('%H:%M:%S') if moment else MISSING)}</td>",
             f"<td>{escape(labels[entry.transcription])}</td>",
-            f"<td>{escape(str(m.get('provider', MISSING)))}</td>",
+            f"<td>{escape(provider_cell)}</td>",
             f"<td>{escape(str(m.get('model', MISSING)))}</td>",
             f"<td>{'sí' if m.get('use_examples', True) else 'no'}</td>",
             f"<td>{'sí' if _evaluated(m) else 'no'}</td>",

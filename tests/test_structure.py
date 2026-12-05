@@ -66,6 +66,7 @@ def test_env_example_has_only_empty_values():
         "ANTHROPIC_API_KEY",
         "LLM_PROVIDER",
         "LLM_MODEL",
+        "LLM_PROVIDERS",
         "APP_ENV",
         "LOG_LEVEL",
         "CORS_ALLOWED_ORIGINS",
@@ -105,7 +106,7 @@ def test_declared_dependencies():
     required = {"fastapi", "uvicorn", "pydantic-settings", "python-dotenv"}
     assert required <= runtime, f"missing runtime dependencies: {required - runtime}"
     # One LLM call path (LiteLLM); openai stays declared (LiteLLM uses it; course setup lists it).
-    assert {"litellm", "openai"} <= runtime
+    assert {"litellm", "openai", "tenacity"} <= runtime  # tenacity: LiteLLM's retries need it
     assert "anthropic" not in runtime, "Anthropic is reached through LiteLLM"
 
     # The chat UI: group `ui`, installed by default (uv sync, requirements.txt), not in the image.

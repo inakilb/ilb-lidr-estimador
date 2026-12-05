@@ -45,6 +45,9 @@ from typing import Any
 # LiteLLM reads this at import: use its bundled model-price map instead of downloading one
 # from GitHub (no network at start-up; prices for the cost come from app.model_catalog anyway).
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+# In its default "DEV" mode LiteLLM loads `.env` into os.environ at import, API keys included.
+# The service reads `.env` only through app.config, so that side effect is turned off.
+os.environ.setdefault("LITELLM_MODE", "PRODUCTION")
 
 import httpx
 import httpx2
@@ -156,12 +159,31 @@ class ProviderNotConfiguredError(LLMServiceError):
 
 
 class LLMUpstreamError(LLMServiceError):
-    """The LLM API or the connection to it failed."""
+    """The LLM API or the connection to it failed.
 
-    def __init__(self, message: str, *, retryable: bool, status_code: int | None = None):
+    `retryable`: worth retrying the same provider later. `reason`: what failed, which decides
+    whether another provider may answer (`FALLBACK_REASONS`): rate_limited, server_error,
+    timeout, connection, quota_exhausted, auth_error, or rejected (never falls back).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        retryable: bool,
+        status_code: int | None = None,
+        reason: str = "rejected",
+    ):
         super().__init__(message)
         self.retryable = retryable
         self.status_code = status_code
+        self.reason = reason
+
+
+# Failures another provider may fix: the request moves to the next provider of its fallback list.
+FALLBACK_REASONS = frozenset(
+    {"rate_limited", "server_error", "timeout", "connection", "quota_exhausted", "auth_error"}
+)
 
 
 class IncompleteEstimationError(LLMServiceError):
@@ -197,6 +219,33 @@ class EstimationResult:
     # call's figures.
     cache_status: str = "disabled"
     cache_saved: "CachedCall | None" = None
+    # When a fallback provider answered (provider-fallback): what was requested and what
+    # failed. `provider` and `model` are then the ones that answered.
+    fallback: "FallbackInfo | None" = None
+
+
+@dataclass(frozen=True)
+class FailedAttempt:
+    """One attempt that failed with an LLMUpstreamError, before another provider answered."""
+
+    provider: str
+    model: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class FallbackInfo:
+    """Why a result came from a fallback provider: the requested target, the reason it failed
+    (`attempts[0].reason`) and every failed attempt, in order."""
+
+    requested_provider: str
+    requested_model: str
+    reason: str
+    attempts: tuple[FailedAttempt, ...]
+
+    @property
+    def requested(self) -> str:
+        return f"{self.requested_provider}/{self.requested_model}"
 
 
 @dataclass(frozen=True)
@@ -264,6 +313,7 @@ def _build_result(
     use_examples: bool = True,
     evaluate: bool = True,
     response_cache: str = "disabled",
+    fallback_from: str | None = None,
     incomplete: tuple[str, str] | None = None,
 ) -> EstimationResult:
     """Compute the cost, log the call, check the answer, evaluate it and build the result.
@@ -289,7 +339,9 @@ def _build_result(
         log.warning("estimation_incomplete", reason=reason, **fields)
         raise IncompleteEstimationError(message)
 
-    log.info("estimation_generated", response_cache=response_cache, **fields)
+    log.info(
+        "estimation_generated", response_cache=response_cache, fallback_from=fallback_from, **fields
+    )
     evaluation = evaluate_estimation(estimation) if evaluate else None
     if evaluation is not None:
         log.info(
@@ -501,15 +553,19 @@ def _is_quota_exhausted(e: Exception) -> bool:
 def _upstream_error(e: Exception) -> LLMUpstreamError:
     """Map a LiteLLM exception to LLMUpstreamError, most specific first. Never includes the key."""
     if isinstance(e, litellm.Timeout):
-        return LLMUpstreamError("The LLM API timed out.", retryable=True)
+        return LLMUpstreamError("The LLM API timed out.", retryable=True, reason="timeout")
     if isinstance(e, (httpx.TransportError, httpx2.TransportError)):
         # A stream cut partway, below LiteLLM's exception mapping.
-        return LLMUpstreamError("The connection to the LLM API was lost.", retryable=True)
+        return LLMUpstreamError(
+            "The connection to the LLM API was lost.", retryable=True, reason="connection"
+        )
     status = getattr(e, "status_code", None)
     if isinstance(e, litellm.APIConnectionError) and not (
         status and status >= 400 and status != 500
     ):
-        return LLMUpstreamError("Could not connect to the LLM API.", retryable=True)
+        return LLMUpstreamError(
+            "Could not connect to the LLM API.", retryable=True, reason="connection"
+        )
     if isinstance(status, int):
         detail = f"LLM API error {status}"
         if _is_quota_exhausted(e):
@@ -517,20 +573,35 @@ def _upstream_error(e: Exception) -> LLMUpstreamError:
                 f"{detail}: the LLM provider account has no credits (quota exhausted).",
                 retryable=False,
                 status_code=status,
+                reason="quota_exhausted",
             )
         if isinstance(e, litellm.RateLimitError) or status == 429:
-            return LLMUpstreamError(f"{detail}: rate limited.", retryable=True, status_code=status)
+            return LLMUpstreamError(
+                f"{detail}: rate limited.",
+                retryable=True,
+                status_code=status,
+                reason="rate_limited",
+            )
         if status >= 500:
             return LLMUpstreamError(
-                f"{detail}: server error or overloaded.", retryable=True, status_code=status
+                f"{detail}: server error or overloaded.",
+                retryable=True,
+                status_code=status,
+                reason="server_error",
             )
         if isinstance(e, litellm.AuthenticationError) or status == 401:
             return LLMUpstreamError(
-                f"{detail}: invalid API key.", retryable=False, status_code=status
+                f"{detail}: invalid API key.",
+                retryable=False,
+                status_code=status,
+                reason="auth_error",
             )
         if isinstance(e, litellm.PermissionDeniedError) or status == 403:
             return LLMUpstreamError(
-                f"{detail}: permission denied.", retryable=False, status_code=status
+                f"{detail}: permission denied.",
+                retryable=False,
+                status_code=status,
+                reason="auth_error",
             )
         if isinstance(e, litellm.NotFoundError) or status == 404:
             return LLMUpstreamError(
@@ -625,6 +696,7 @@ def _generate(
     use_examples: bool = True,
     evaluate: bool = True,
     response_cache: str = "disabled",
+    fallback_from: str | None = None,
 ) -> EstimationResult:
     """One LiteLLM call, one response: the estimation and its metadata."""
     provider, model = settings.llm_provider, settings.llm_model
@@ -655,6 +727,7 @@ def _generate(
         use_examples=use_examples,
         evaluate=evaluate,
         response_cache=response_cache,
+        fallback_from=fallback_from,
         **_normalised_usage(response.usage),
     )
 
@@ -666,6 +739,7 @@ def _stream(
     use_examples: bool = True,
     evaluate: bool = True,
     response_cache: str = "disabled",
+    fallback_from: str | None = None,
 ) -> Generator[str, None, EstimationResult]:
     """One streamed LiteLLM call: yield text deltas, return the result built from the finish
     reason and the final usage chunk."""
@@ -717,7 +791,9 @@ def _stream(
         stream.close()
 
     if usage is None:
-        error = LLMUpstreamError("The stream ended without usage.", retryable=True)
+        error = LLMUpstreamError(
+            "The stream ended without usage.", retryable=True, reason="server_error"
+        )
         _log_request_failed(error, error, provider=provider, model=model, start=progress.start)
         raise error
     progress.provider_request_id = _request_id(stream) or progress.provider_request_id
@@ -739,6 +815,7 @@ def _stream(
         use_examples=use_examples,
         evaluate=evaluate,
         response_cache=response_cache,
+        fallback_from=fallback_from,
         **_normalised_usage(usage),
     )
 
@@ -1011,6 +1088,167 @@ def _stream_and_store(
     return _store(plan, result, settings)
 
 
+# --------------------------------------------------------------------------- fallback
+
+
+def _fallback_targets(configured: Settings, requested: Settings) -> list[Settings]:
+    """The request's fallback attempts, in order: LLM_PROVIDERS without the request's provider,
+    each with its default model. Empty when LLM_PROVIDERS sets no fallback."""
+    return [
+        requested.model_copy(
+            update={"llm_provider": name, "llm_model": default_model(configured, name)}
+        )
+        for name in configured.llm_providers
+        if name != requested.llm_provider
+    ]
+
+
+def fallback_order(settings: Settings, provider: str | None = None) -> list[tuple[str, str]]:
+    """(provider, model) of the fallback list for a request on `provider` (default: the
+    configured one), for display (chat options, /health)."""
+    requested = settings.model_copy(update={"llm_provider": provider or settings.llm_provider})
+    return [(t.llm_provider, t.llm_model) for t in _fallback_targets(settings, requested)]
+
+
+def _fallback_info(requested: Settings, failed: list[FailedAttempt]) -> FallbackInfo | None:
+    if not failed:
+        return None
+    return FallbackInfo(
+        requested_provider=requested.llm_provider,
+        requested_model=requested.llm_model,
+        reason=failed[0].reason,
+        attempts=tuple(failed),
+    )
+
+
+def _log_fallback(
+    failed: Settings, next_target: Settings, error: LLMUpstreamError, *, streamed: bool
+) -> None:
+    log.warning(
+        "llm_fallback",
+        from_provider=failed.llm_provider,
+        from_model=failed.llm_model,
+        to_provider=next_target.llm_provider,
+        to_model=next_target.llm_model,
+        reason=error.reason,
+        upstream_status=error.status_code,
+        streamed=streamed,
+    )
+
+
+def _with_fallback(result: EstimationResult, fallback: FallbackInfo | None) -> EstimationResult:
+    return replace(result, fallback=fallback) if fallback is not None else result
+
+
+def _attempt(
+    transcription: str,
+    settings: Settings,
+    *,
+    use_examples: bool,
+    evaluate: bool,
+    use_cache: bool,
+    fallback: FallbackInfo | None,
+) -> EstimationResult:
+    """One target: cache lookup, then a hit or a call, then the store (under this target's
+    key, so a fallback answer never fills the requested target's key)."""
+    plan = _plan_cache(transcription, settings, use_examples, use_cache)
+    if plan.status == "hit":
+        return _with_fallback(_hit_result(plan, evaluate=evaluate, streamed=False), fallback)
+    result = _generate(
+        transcription,
+        settings,
+        use_examples=use_examples,
+        evaluate=evaluate,
+        response_cache=plan.status,
+        fallback_from=fallback.requested if fallback else None,
+    )
+    return _with_fallback(_store(plan, result, settings), fallback)
+
+
+def _attempt_stream(
+    transcription: str,
+    settings: Settings,
+    *,
+    use_examples: bool,
+    evaluate: bool,
+    use_cache: bool,
+    fallback: FallbackInfo | None,
+) -> Generator[str, None, EstimationResult]:
+    """One streamed target. The cache is looked up now (eagerly), the call starts on the
+    first `next()`."""
+    start = time.perf_counter()
+    plan = _plan_cache(transcription, settings, use_examples, use_cache)
+    if plan.status == "hit":
+        deltas = _replay_hit(plan, evaluate, start)
+    else:
+        deltas = _stream_and_store(
+            _stream(
+                transcription,
+                settings,
+                use_examples=use_examples,
+                evaluate=evaluate,
+                response_cache=plan.status,
+                fallback_from=fallback.requested if fallback else None,
+            ),
+            plan,
+            settings,
+        )
+    return _stream_with_fallback(deltas, fallback)
+
+
+def _stream_with_fallback(
+    deltas: Generator[str, None, EstimationResult], fallback: FallbackInfo | None
+) -> Generator[str, None, EstimationResult]:
+    result = yield from deltas
+    return _with_fallback(result, fallback)
+
+
+def _fallback_stream(
+    first: Generator[str, None, EstimationResult],
+    targets: list[Settings],
+    transcription: str,
+    *,
+    use_examples: bool,
+    evaluate: bool,
+    use_cache: bool,
+) -> Generator[str, None, EstimationResult]:
+    """Walk the targets for a stream: move to the next one only when the current stream fails,
+    for an eligible reason, before yielding any text. A closed stream never moves on: the
+    consumer's GeneratorExit reaches the outer `finally`, which closes the current stream."""
+    failed: list[FailedAttempt] = []
+    current = first
+    index = 0
+    try:
+        while True:
+            target = targets[index]
+            yielded = False
+            try:
+                while True:
+                    delta = next(current)  # StopIteration(result) or LLMUpstreamError
+                    yielded = True
+                    yield delta
+            except StopIteration as stop:
+                return stop.value
+            except LLMUpstreamError as error:
+                failed.append(FailedAttempt(target.llm_provider, target.llm_model, error.reason))
+                last = index == len(targets) - 1
+                if yielded or last or error.reason not in FALLBACK_REASONS:
+                    raise
+                _log_fallback(target, targets[index + 1], error, streamed=True)
+                current.close()  # the failed stream is already finished; closing is a no-op
+                index += 1
+                current = _attempt_stream(
+                    transcription,
+                    targets[index],
+                    use_examples=use_examples,
+                    evaluate=evaluate,
+                    use_cache=use_cache,
+                    fallback=_fallback_info(targets[0], failed),
+                )
+    finally:
+        current.close()
+
+
 # --------------------------------------------------------------------------- public API
 
 
@@ -1032,7 +1270,9 @@ def generate_estimation(
     (`LLM_MODEL` for the configured provider) with a catalog model of that provider.
     `use_cache=False` skips the response cache lookup, calls the LLM and replaces the cached
     entry (when a cache is configured, `REDIS_URL`); a hit costs nothing and reports what it
-    saved (`cache_status`, `cache_saved`).
+    saved (`cache_status`, `cache_saved`). With `LLM_PROVIDERS`, a failure another provider may
+    fix (`FALLBACK_REASONS`) moves the request to the next listed provider; the result then
+    reports who answered and `fallback`.
 
     Raises:
         ValueError: the transcription is empty.
@@ -1042,18 +1282,27 @@ def generate_estimation(
         LLMUpstreamError: the LLM API failed (see `retryable`).
         IncompleteEstimationError: the model returned no usable estimation.
     """
-    settings = _prepare(transcription, settings, provider, model)
-    plan = _plan_cache(transcription, settings, use_examples, use_cache)
-    if plan.status == "hit":
-        return _hit_result(plan, evaluate=evaluate, streamed=False)
-    result = _generate(
-        transcription,
-        settings,
-        use_examples=use_examples,
-        evaluate=evaluate,
-        response_cache=plan.status,
-    )
-    return _store(plan, result, settings)
+    configured = settings or get_settings()
+    requested = _prepare(transcription, configured, provider, model)
+    targets = [requested, *_fallback_targets(configured, requested)]
+    failed: list[FailedAttempt] = []
+    for index, target in enumerate(targets):
+        try:
+            return _attempt(
+                transcription,
+                target,
+                use_examples=use_examples,
+                evaluate=evaluate,
+                use_cache=use_cache,
+                fallback=_fallback_info(requested, failed),
+            )
+        except LLMUpstreamError as error:
+            failed.append(FailedAttempt(target.llm_provider, target.llm_model, error.reason))
+            last = index == len(targets) - 1
+            if last or error.reason not in FALLBACK_REASONS:
+                raise
+            _log_fallback(target, targets[index + 1], error, streamed=False)
+    raise AssertionError("unreachable: the last target returns or raises")
 
 
 def stream_estimation(
@@ -1082,18 +1331,13 @@ def stream_estimation(
         LLMUpstreamError: the LLM API failed, when opening or partway (see `retryable`).
         IncompleteEstimationError: the model returned no usable estimation.
     """
-    settings = _prepare(transcription, settings, provider, model)
-    # The cache is looked up now, with the other checks: a hit is known before the first
-    # delta, and a slow cache never shows as a stall inside the stream.
-    start = time.perf_counter()
-    plan = _plan_cache(transcription, settings, use_examples, use_cache)
-    if plan.status == "hit":
-        return EstimationStream(_replay_hit(plan, evaluate, start))
-    deltas = _stream(
-        transcription,
-        settings,
-        use_examples=use_examples,
-        evaluate=evaluate,
-        response_cache=plan.status,
-    )
-    return EstimationStream(_stream_and_store(deltas, plan, settings))
+    configured = settings or get_settings()
+    requested = _prepare(transcription, configured, provider, model)
+    options = {"use_examples": use_examples, "evaluate": evaluate, "use_cache": use_cache}
+    # The requested target's cache lookup happens now, with the other checks: a hit is known
+    # before the first delta, and a slow cache never shows as a stall inside the stream.
+    first = _attempt_stream(transcription, requested, fallback=None, **options)
+    targets = [requested, *_fallback_targets(configured, requested)]
+    if len(targets) == 1:
+        return EstimationStream(first)
+    return EstimationStream(_fallback_stream(first, targets, transcription, **options))

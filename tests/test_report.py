@@ -275,3 +275,45 @@ def test_cache_status_in_reports():
 def test_reports_of_entries_without_cache_status():
     html = comparison_report([entry()], generated_at=datetime.now())
     assert "<td>—</td>" in html
+
+
+def test_fallback_in_reports():
+    fallback = entry(
+        provider="openai",
+        model="gpt-4o-mini",
+        fallback_from_provider="anthropic",
+        fallback_from_model="claude-haiku-4-5",
+        fallback_reason="server_error",
+        fallback_attempts=[
+            {"provider": "anthropic", "model": "claude-haiku-4-5", "reason": "server_error"}
+        ],
+    )
+    single = estimation_report(fallback)
+    assert (
+        '<span class="tag">respaldo de anthropic · claude-haiku-4-5 '
+        "(error del servidor o sobrecarga)</span>" in single
+    )
+    html = comparison_report([entry(), fallback], generated_at=datetime.now())
+    rows = re.findall(r"<tr>(.*?)</tr>", html.split("<tbody>")[1].split("</tbody>")[0])
+    assert [re.findall(r"<td>(T\d+)</td>", row)[0] for row in rows] == ["T1", "T1"]
+    assert "<td>anthropic</td>" in rows[0]
+    assert "<td>openai (respaldo)</td>" in rows[1]
+
+
+def test_fallback_note():
+    from app.report import fallback_note
+
+    assert fallback_note({"provider": "anthropic", "model": "m"}) is None
+    note = fallback_note(
+        {
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "fallback_attempts": [
+                {"provider": "anthropic", "model": "claude-haiku-4-5", "reason": "auth_error"}
+            ],
+        }
+    )
+    assert note == (
+        "Respondida por openai · gpt-4o-mini: anthropic · claude-haiku-4-5 "
+        "(error de autenticación) no respondió"
+    )

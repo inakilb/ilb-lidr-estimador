@@ -192,6 +192,52 @@ class CacheInfo(BaseModel):
         )
 
 
+FallbackReason = Literal[
+    "rate_limited", "server_error", "timeout", "connection", "quota_exhausted", "auth_error"
+]
+
+
+class FailedAttemptResponse(BaseModel):
+    """One provider that failed before another answered."""
+
+    provider: str = Field(examples=["anthropic"])
+    model: str = Field(examples=["claude-haiku-4-5"])
+    reason: FallbackReason = Field(examples=["server_error"])
+
+
+class FallbackResponse(BaseModel):
+    """The estimation came from a fallback provider (LLM_PROVIDERS): what was requested and
+    what failed. The response's `provider` and `model` are the ones that answered."""
+
+    requested_provider: str = Field(examples=["anthropic"])
+    requested_model: str = Field(examples=["claude-haiku-4-5"])
+    reason: FallbackReason = Field(
+        description=(
+            "Why the requested provider failed: rate_limited (429), server_error (5xx, 529), "
+            "timeout, connection, quota_exhausted (no credits), auth_error (401, 403)."
+        ),
+        examples=["server_error"],
+    )
+    attempts: list[FailedAttemptResponse] = Field(
+        description="Every failed attempt, in order, starting with the requested provider."
+    )
+
+    @classmethod
+    def from_result(cls, result: EstimationResult) -> "FallbackResponse | None":
+        info = result.fallback
+        if info is None:
+            return None
+        return cls(
+            requested_provider=info.requested_provider,
+            requested_model=info.requested_model,
+            reason=info.reason,
+            attempts=[
+                FailedAttemptResponse(provider=a.provider, model=a.model, reason=a.reason)
+                for a in info.attempts
+            ],
+        )
+
+
 class EstimationResponse(BaseModel):
     """Generated estimation plus metadata of the LLM call."""
 
@@ -213,6 +259,12 @@ class EstimationResponse(BaseModel):
         )
     )
     cache: CacheInfo = Field(description="Response cache outcome for this request.")
+    fallback: FallbackResponse | None = Field(
+        description=(
+            "Set when a fallback provider answered (LLM_PROVIDERS); null when the requested "
+            "provider answered."
+        )
+    )
 
     @classmethod
     def from_result(cls, result: EstimationResult) -> "EstimationResponse":
@@ -236,6 +288,7 @@ class EstimationResponse(BaseModel):
                 else None
             ),
             cache=CacheInfo.from_result(result),
+            fallback=FallbackResponse.from_result(result),
         )
 
 

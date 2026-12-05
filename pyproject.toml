@@ -15,6 +15,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "redis>=8.2.0",
     "structlog>=26.1.0",
+    "tenacity==9.2.1",
     "uvicorn[standard]>=0.54.0",
 ]
 
@@ -46,7 +47,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 filterwarnings = [
     # LiteLLM's own TypedDicts use `ReadOnly`, which pydantic warns about; not our code.
-    "ignore:Item .* is using the `ReadOnly` qualifier:UserWarning",
+    "ignore:Items? .* (is|are) using the `ReadOnly` qualifier:UserWarning",
 ]
 
 [tool.ruff]

@@ -43,12 +43,24 @@ class Settings(BaseSettings):
     # Browser origins allowed by CORS, comma-separated in the environment. Empty = CORS off.
     # NoDecode: read the raw string instead of expecting a JSON list.
     cors_allowed_origins: Annotated[list[str], NoDecode] = []
+    # Providers in fallback order, comma-separated (e.g. "anthropic,openai"). Empty = only
+    # LLM_PROVIDER, no fallback. Each provider uses its default model.
+    llm_providers: Annotated[list[LLMProvider], NoDecode] = []
     # Response cache (Redis). An empty REDIS_URL turns the cache off. The credentials have their
     # own variables and are never part of the URL.
     redis_url: str | None = None
     redis_username: str | None = None
     redis_password: SecretStr | None = None
     cache_ttl_seconds: PositiveInt = 86400
+
+    @field_validator("llm_providers", mode="before")
+    @classmethod
+    def _parse_providers(cls, value: object) -> list[str]:
+        """Split and trim the comma-separated provider list (names are checked by the type)."""
+        if value is None:
+            return []
+        entries = value.split(",") if isinstance(value, str) else list(value)
+        return [str(name).strip() for name in entries if str(name).strip()]
 
     @field_validator("cors_allowed_origins", mode="before")
     @classmethod
@@ -122,7 +134,23 @@ class Settings(BaseSettings):
                     )
         if not self.llm_model:
             self.llm_model = DEFAULT_MODELS[self.llm_provider]
+        self._check_provider_order()
         return self
+
+    def _check_provider_order(self) -> None:
+        """LLM_PROVIDERS: no duplicates, the primary included, every listed provider's key set."""
+        if not self.llm_providers:
+            return
+        if len(set(self.llm_providers)) != len(self.llm_providers):
+            raise ValueError("LLM_PROVIDERS must not list a provider twice")
+        if self.llm_provider not in self.llm_providers:
+            raise ValueError(
+                f"LLM_PROVIDERS must include LLM_PROVIDER ({self.llm_provider}), the primary"
+            )
+        for provider in self.llm_providers:
+            key_var = f"{provider.upper()}_API_KEY"
+            if getattr(self, key_var.lower()) is None:
+                raise ValueError(f"{key_var} is required when LLM_PROVIDERS lists {provider}")
 
 
 def describe_config_error(error: ValidationError) -> str:

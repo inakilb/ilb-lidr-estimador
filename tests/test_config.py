@@ -221,3 +221,43 @@ def test_password_never_in_errors(monkeypatch):
     error = _config_error(monkeypatch, REDIS_PASSWORD="s3cret-redis", CACHE_TTL_SECONDS="0")
     assert "s3cret-redis" not in str(error)
     assert "s3cret-redis" not in describe_config_error(error)
+
+
+# --------------------------------------------------------------------------- provider order
+
+
+def test_no_provider_order_by_default(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    assert Settings(_env_file=None).llm_providers == []
+
+
+def test_provider_order_with_spaces(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setenv("OPENAI_API_KEY", OTHER)
+    monkeypatch.setenv("LLM_PROVIDERS", " anthropic , openai ")
+    assert Settings(_env_file=None).llm_providers == ["anthropic", "openai"]
+
+
+@pytest.mark.parametrize(
+    "providers",
+    ["openai", "anthropic,gemini", "anthropic,anthropic"],
+    ids=["primary-missing", "unknown", "repeated"],
+)
+def test_invalid_provider_order(monkeypatch, providers):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setenv("OPENAI_API_KEY", OTHER)
+    monkeypatch.setenv("LLM_PROVIDERS", providers)
+    with pytest.raises(ValidationError) as info:
+        Settings(_env_file=None)
+    described = describe_config_error(info.value)
+    assert "llm_providers" in described or "LLM_PROVIDERS" in described
+    assert KEY not in str(info.value) and OTHER not in str(info.value)
+
+
+def test_listed_provider_needs_its_key(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
+    monkeypatch.setenv("LLM_PROVIDERS", "anthropic,openai")
+    with pytest.raises(ValidationError) as info:
+        Settings(_env_file=None)
+    assert "OPENAI_API_KEY" in describe_config_error(info.value)
+    assert KEY not in str(info.value)

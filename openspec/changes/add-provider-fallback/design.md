@@ -126,34 +126,40 @@ def generate_estimation(...):
 **Stream:** the same walk, inside one generator. Only failures before the first delta move on:
 
 ```python
-def _fallback_stream(first: Generator, targets: list[Settings], requested, ...) -> Generator:
+def _fallback_stream(first: Generator, targets: list[Settings], transcription, ...) -> Generator:
     failed: list[FailedAttempt] = []
     current = first                      # the requested target's stream, built eagerly
-    for index, target in enumerate(targets):
-        yielded = False
-        try:
-            while True:
-                delta = next(current)    # StopIteration(result) or LLMUpstreamError
-                yielded = True
-                yield delta
-        except StopIteration as stop:
-            return stop.value
-        except LLMUpstreamError as error:
-            failed.append(FailedAttempt(target.llm_provider, target.llm_model, error.reason))
-            last = index == len(targets) - 1
-            if yielded or last or error.reason not in FALLBACK_REASONS:
-                raise
-            _log_fallback(target, targets[index + 1], error, streamed=True)
-            current = _attempt_stream(
-                transcription, targets[index + 1], ..., fallback=_fallback_info(requested, failed)
-            )
-        finally:
-            current.close()   # closes the stream that just ended, failed or was cancelled
+    index = 0
+    try:
+        while True:
+            target = targets[index]
+            yielded = False
+            try:
+                while True:
+                    delta = next(current)    # StopIteration(result) or LLMUpstreamError
+                    yielded = True
+                    yield delta
+            except StopIteration as stop:
+                return stop.value
+            except LLMUpstreamError as error:
+                failed.append(FailedAttempt(target.llm_provider, target.llm_model, error.reason))
+                last = index == len(targets) - 1
+                if yielded or last or error.reason not in FALLBACK_REASONS:
+                    raise
+                _log_fallback(target, targets[index + 1], error, streamed=True)
+                current.close()              # the failed stream, before replacing it
+                index += 1
+                current = _attempt_stream(
+                    transcription, targets[index], ..., fallback=_fallback_info(targets[0], failed)
+                )
+    finally:
+        current.close()   # on return, error or the consumer closing: the current stream
 ```
 
 - `stream_estimation()` keeps its eager checks and eager cache lookup for the requested target. It builds `first` as today (a hit replay, or `_stream_and_store(_stream(...))`) and wraps it in `_fallback_stream` only when the fallback list is not empty.
 - **"Before the first delta"** is exact: `yielded` turns true only after a delta has been handed to the consumer. A failure while opening, or on the first read (a provider that reports errors inside the first chunk), is still eligible.
-- **Cancellation:** `GeneratorExit` arrives at `yield delta`, skips the `except` clauses, and `finally` closes the current stream, which logs `estimation_cancelled` as today. A closed stream never moves on.
+- **Cancellation:** `GeneratorExit` arrives at `yield delta`, skips the `except` clauses, and the outer `finally` closes the current stream, which logs `estimation_cancelled` as today. A closed stream never moves on.
+- **Why the `finally` is outside the loop:** a `finally` inside it would run after the `except` block had already replaced `current` with the next provider's stream, and close that new stream before its first read. The first draft of this design had exactly that bug; implementation caught it.
 - **Lookups for later attempts** happen inside the generator, when each one starts. A Redis timeout there can delay the first delta by at most 0.5 s per attempt, only on this already-degraded path.
 
 ### 4. Cache: lookup and store per attempt
@@ -194,7 +200,21 @@ def _fallback_stream(first: Generator, targets: list[Settings], requested, ...) 
 - **No value in errors:** errors name fields, never values (`hide_input_in_errors` is already on).
 - **Why the primary must be in the list:** otherwise, where the primary sits in the order would be ambiguous. Requiring it also makes the list read as the whole order of preference, primary included.
 
-### 7. Tests
+### 7. `tenacity`, found missing during implementation
+
+LiteLLM's `num_retries` goes through `completion_with_retries`, which imports `tenacity`. LiteLLM 1.111.0 does not declare it, so it was absent, and every provider error became `Exception("tenacity import failed …")` instead of a LiteLLM exception. That's a 500 in the API, and no fallback, since the loop only sees `LLMUpstreamError`.
+
+- **Fix:** `tenacity==9.2.1` as a pinned runtime dependency (released 2026-10-07, past the 7-day cooldown).
+- **Regression test:** it monkeypatches the seam to call the **real** `litellm.completion` with `mock_response="litellm.RateLimitError"` and `"litellm.InternalServerError"`, retries included, and expects `LLMUpstreamError` with the matching `reason`. The other tests replace the seam entirely, which is why they missed it.
+
+### 8. `LITELLM_MODE`, also found during implementation
+
+LiteLLM's default `LITELLM_MODE=DEV` loads `.env` into `os.environ` when it is imported. That leaks every `.env` value, API keys included, into the process environment. It leaked a user's `LLM_PROVIDERS=anthropic,openai,gemini` into `make_settings()` calls made while pytest collected the parametrized tests.
+
+- **Fix:** the service sets `LITELLM_MODE=PRODUCTION` (with `setdefault`) before the import, next to `LITELLM_LOCAL_MODEL_COST_MAP`, and so do the test helpers.
+- **Regression test:** a fresh interpreter, run in a temporary folder with its own `.env`, imports the service and finds none of that file's values in `os.environ`.
+
+### 9. Tests
 
 - **Service** (`tests/test_llm_service.py`), with both fakes and `LLM_PROVIDERS=anthropic,openai`:
   - every eligible reason moves on; `rejected` and incomplete answers don't;

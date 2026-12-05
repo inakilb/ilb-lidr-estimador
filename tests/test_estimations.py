@@ -77,8 +77,10 @@ def test_success_returns_course_fields_and_extras(api_client, service):
         "use_examples",
         "validation",
         "cache",
+        "fallback",
     }
     assert body["cache"] == {"status": "disabled"}
+    assert body["fallback"] is None
     assert (body["estimation"], body["model"], body["provider"]) == (
         "## Estimación: X",
         "claude-haiku-4-5",
@@ -384,3 +386,45 @@ def test_openapi_documents_use_cache_and_cache(api_client):
     statuses = json.dumps(schemas["CacheInfo"])
     for status in ("hit", "miss", "bypass", "disabled", "unavailable"):
         assert status in statuses
+
+
+# --------------------------------------------------------------------------- provider fallback
+
+
+def test_fallback_in_the_response(monkeypatch, fake_anthropic, fake_openai):
+    """End to end through the real service: Anthropic overloaded, OpenAI answers."""
+    import litellm
+    from pydantic import SecretStr
+
+    from app.main import app
+    from app.routers.estimations import settings_dependency
+    from helpers import FAKE_OPENAI_KEY, make_settings, status_error
+
+    fake_anthropic(status_error(litellm.APIError, 529))
+    fake_openai()
+    settings = make_settings(
+        llm_providers=["anthropic", "openai"], openai_api_key=SecretStr(FAKE_OPENAI_KEY)
+    )
+    app.dependency_overrides[settings_dependency] = lambda: settings
+    try:
+        with TestClient(app) as client:
+            body = client.post(URL, json={"transcription": VALID_TRANSCRIPTION}).json()
+    finally:
+        app.dependency_overrides.clear()
+    assert (body["provider"], body["model"]) == ("openai", "gpt-4o-mini")
+    assert body["fallback"] == {
+        "requested_provider": "anthropic",
+        "requested_model": "claude-haiku-4-5",
+        "reason": "server_error",
+        "attempts": [
+            {"provider": "anthropic", "model": "claude-haiku-4-5", "reason": "server_error"}
+        ],
+    }
+
+
+def test_openapi_documents_the_fallback(api_client):
+    schemas = api_client.get("/openapi.json").json()["components"]["schemas"]
+    assert "fallback" in schemas["EstimationResponse"]["properties"]
+    reasons = json.dumps(schemas["FallbackResponse"])
+    for reason in ("rate_limited", "server_error", "timeout", "quota_exhausted", "auth_error"):
+        assert reason in reasons

@@ -440,6 +440,10 @@ def test_stored_metrics_summary(configured, fake_anthropic):
         "cache_status",
         "cached_at",
         "saved_cost_usd",
+        "fallback_from_provider",
+        "fallback_from_model",
+        "fallback_reason",
+        "fallback_attempts",
     }
     assert metrics["evaluate"] is True and metrics["use_examples"] is True
     assert datetime.fromisoformat(metrics["created_at"]).tzinfo is not None
@@ -728,3 +732,37 @@ def test_cache_down_still_estimates(monkeypatch, configured, fake_anthropic):
     at = submit(run_app(), TRANSCRIPTION_1)
     assert at.chat_message[1].markdown[0].value == ESTIMATION_1
     assert "Caché de respuestas: no disponible" in sidebar_text(at)
+
+
+# --------------------------------------------------------------------------- provider fallback
+
+
+@pytest.fixture
+def ordered_providers(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_ANTHROPIC_KEY)
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_OPENAI_KEY)
+    monkeypatch.setenv("LLM_PROVIDERS", "anthropic,openai")
+
+
+def test_fallback_order_in_the_options(ordered_providers):
+    at = run_app()
+    assert "Respaldo: openai · gpt-4o-mini" in sidebar_text(at)
+    provider_select(at).set_value("openai").run()
+    assert "Respaldo: anthropic · claude-haiku-4-5" in sidebar_text(at)
+
+
+def test_no_fallback_configured_caption(configured):
+    assert "define `LLM_PROVIDERS`" in sidebar_text(run_app())
+
+
+def test_answer_from_the_fallback(ordered_providers, fake_anthropic, fake_openai):
+    fake_anthropic(status_error(litellm.APIError, 529))
+    fake_openai(FakeOpenAIStream(openai_chunks(["## Estimación", ": respaldo"])))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    reply = at.chat_message[1]
+    assert reply.markdown[0].value == "## Estimación: respaldo"
+    assert any("Respondida por openai · gpt-4o-mini" in c.value for c in reply.caption)
+    metrics = at.session_state["turns"][0]["reply"]["metrics"]
+    assert metrics["provider"] == "openai" and metrics["fallback_from_provider"] == "anthropic"
+    assert metrics["fallback_reason"] == "server_error"
+    assert "Respondida por openai · gpt-4o-mini" in sidebar_text(at)

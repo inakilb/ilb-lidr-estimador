@@ -1,5 +1,6 @@
 """LLM service: prompt, requests per provider/model, caching, usage, cost, errors (spec: llm-estimation-service)."""
 
+import os
 import re
 from types import SimpleNamespace
 
@@ -841,3 +842,277 @@ def test_key_passed_per_call_not_through_the_environment(fake_anthropic, monkeyp
     svc.generate_estimation(TRANSCRIPTION, make_settings())
     assert client.calls[0]["api_key"] == FAKE_ANTHROPIC_KEY
     assert "ANTHROPIC_API_KEY" not in os.environ and "OPENAI_API_KEY" not in os.environ
+
+
+# --------------------------------------------------------------------------- provider fallback
+
+
+def with_fallback(**overrides) -> svc.Settings:
+    """Anthropic first, then OpenAI (LLM_PROVIDERS=anthropic,openai), both keys set."""
+    return make_settings(
+        llm_providers=["anthropic", "openai"],
+        openai_api_key=SecretStr(FAKE_OPENAI_KEY),
+        **overrides,
+    )
+
+
+ELIGIBLE = [
+    (lambda: status_error(litellm.RateLimitError, 429), "rate_limited"),
+    (lambda: status_error(litellm.InternalServerError, 500), "server_error"),
+    (lambda: status_error(litellm.APIError, 529), "server_error"),
+    (lambda: timeout_error(), "timeout"),
+    (lambda: connection_error(), "connection"),
+    (
+        lambda: status_error(
+            litellm.BadRequestError, 400, message="Your credit balance is too low."
+        ),
+        "quota_exhausted",
+    ),
+    (lambda: status_error(litellm.AuthenticationError, 401), "auth_error"),
+    (lambda: status_error(litellm.PermissionDeniedError, 403), "auth_error"),
+]
+
+
+@pytest.mark.parametrize(
+    ("make_error", "reason"),
+    ELIGIBLE,
+    ids=["429", "500", "529", "timeout", "connection", "quota", "401", "403"],
+)
+def test_eligible_failures_fall_back(fake_anthropic, fake_openai, make_error, reason):
+    anthropic_client = fake_anthropic(make_error())
+    openai_client = fake_openai()
+    result = svc.generate_estimation(TRANSCRIPTION, with_fallback())
+    assert len(anthropic_client.calls) == 1 and len(openai_client.calls) == 1
+    assert (result.provider, result.model) == ("openai", "gpt-4o-mini")
+    assert result.input_tokens == 144  # the fallback call's usage and cost
+    fallback = result.fallback
+    assert (fallback.requested_provider, fallback.requested_model) == (
+        "anthropic",
+        "claude-haiku-4-5",
+    )
+    assert fallback.reason == reason
+    assert fallback.attempts == (svc.FailedAttempt("anthropic", "claude-haiku-4-5", reason),)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        lambda: status_error(litellm.BadRequestError, 400),
+        lambda: status_error(litellm.NotFoundError, 404),
+        lambda: anthropic_response(stop_reason="max_tokens"),
+        lambda: anthropic_response(stop_reason="refusal"),
+    ],
+    ids=["400", "404", "truncated", "refused"],
+)
+def test_ineligible_failures_do_not_fall_back(fake_anthropic, fake_openai, failure):
+    fake_anthropic(failure())
+    openai_client = fake_openai()
+    with pytest.raises(svc.LLMServiceError):
+        svc.generate_estimation(TRANSCRIPTION, with_fallback())
+    assert openai_client.calls == []
+
+
+def test_no_list_no_fallback(fake_anthropic, fake_openai):
+    fake_anthropic(status_error(litellm.APIError, 529))
+    openai_client = fake_openai()
+    settings = make_settings(openai_api_key=SecretStr(FAKE_OPENAI_KEY))
+    with pytest.raises(svc.LLMUpstreamError):
+        svc.generate_estimation(TRANSCRIPTION, settings)
+    assert openai_client.calls == []
+
+
+def test_request_on_a_later_provider_falls_back_to_the_primary(fake_anthropic, fake_openai):
+    anthropic_client = fake_anthropic()
+    fake_openai(status_error(litellm.APIError, 529))
+    settings = with_fallback(llm_model="claude-haiku-5-5")
+    result = svc.generate_estimation(TRANSCRIPTION, settings, provider="openai")
+    assert anthropic_client.calls[0]["model"] == "anthropic/claude-haiku-5-5"  # LLM_MODEL
+    assert result.provider == "anthropic"
+    assert (result.fallback.requested_provider, result.fallback.requested_model) == (
+        "openai",
+        "gpt-4o-mini",
+    )
+
+
+def test_request_with_its_own_model_falls_back_to_the_next_provider(fake_anthropic, fake_openai):
+    fake_anthropic(timeout_error())
+    openai_client = fake_openai()
+    result = svc.generate_estimation(TRANSCRIPTION, with_fallback(), model="claude-haiku-5-5")
+    assert openai_client.calls[0]["model"] == "openai/gpt-4o-mini"
+    assert result.fallback.requested_model == "claude-haiku-5-5"
+
+
+def test_all_providers_fail(fake_anthropic, fake_openai, caplog):
+    anthropic_client = fake_anthropic(status_error(litellm.APIError, 529))
+    openai_client = fake_openai(status_error(litellm.ServiceUnavailableError, 503))
+    with (
+        caplog.at_level("INFO", logger="app.services.llm_service"),
+        pytest.raises(svc.LLMUpstreamError) as info,
+    ):
+        svc.generate_estimation(TRANSCRIPTION, with_fallback())
+    assert info.value.status_code == 503 and info.value.retryable is True  # the last error
+    assert len(anthropic_client.calls) == 1 and len(openai_client.calls) == 1
+    assert len(events(caplog, "llm_request_failed")) == 2
+    assert len(events(caplog, "llm_fallback")) == 1
+
+
+def test_ineligible_failure_on_a_fallback_stops(fake_anthropic, fake_openai):
+    fake_anthropic(status_error(litellm.APIError, 529))
+    fake_openai(status_error(litellm.BadRequestError, 400))
+    with pytest.raises(svc.LLMUpstreamError) as info:
+        svc.generate_estimation(TRANSCRIPTION, with_fallback())
+    assert info.value.status_code == 400 and info.value.reason == "rejected"
+
+
+def test_requested_provider_answers_without_fallback(fake_anthropic, fake_openai):
+    fake_anthropic()
+    openai_client = fake_openai()
+    result = svc.generate_estimation(TRANSCRIPTION, with_fallback())
+    assert result.provider == "anthropic" and result.fallback is None
+    assert openai_client.calls == []
+
+
+def test_fallback_events(fake_anthropic, fake_openai, caplog):
+    fake_anthropic(status_error(litellm.APIError, 529))
+    fake_openai()
+    with caplog.at_level("INFO", logger="app.services.llm_service"):
+        svc.generate_estimation(TRANSCRIPTION, with_fallback())
+    names = [e["event"] for e in events(caplog)]
+    first_failure = names.index("llm_request_failed")
+    assert names.index("llm_fallback") > first_failure
+    assert names.index("estimation_generated") > names.index("llm_fallback")
+    (fallback,) = events(caplog, "llm_fallback")
+    assert (fallback["from_provider"], fallback["to_provider"]) == ("anthropic", "openai")
+    assert (fallback["reason"], fallback["upstream_status"]) == ("server_error", 529)
+    assert fallback["streamed"] is False
+    (generated,) = events(caplog, "estimation_generated")
+    assert generated["fallback_from"] == "anthropic/claude-haiku-4-5"
+    assert FAKE_ANTHROPIC_KEY not in caplog.text and TRANSCRIPTION not in caplog.text
+
+
+def test_no_fallback_means_null_fallback_from(fake_anthropic, caplog):
+    fake_anthropic()
+    with caplog.at_level("INFO", logger="app.services.llm_service"):
+        svc.generate_estimation(TRANSCRIPTION, with_fallback())
+    (generated,) = events(caplog, "estimation_generated")
+    assert generated["fallback_from"] is None
+    assert not events(caplog, "llm_fallback")
+
+
+def test_fallback_order_with_three_providers(monkeypatch):
+    """The review's example: anthropic, openai, gemini; a request on openai falls back to
+    anthropic, then gemini (a fake third provider, since Gemini is not registered yet)."""
+    from app import model_catalog
+
+    monkeypatch.setattr(
+        model_catalog, "DEFAULT_MODELS", {**model_catalog.DEFAULT_MODELS, "gemini": "gemini-x"}
+    )
+    configured = with_fallback().model_copy(
+        update={"llm_providers": ["anthropic", "openai", "gemini"]}
+    )
+    on_openai = configured.model_copy(update={"llm_provider": "openai", "llm_model": "gpt-4o-mini"})
+    targets = svc._fallback_targets(configured, on_openai)
+    assert [(t.llm_provider, t.llm_model) for t in targets] == [
+        ("anthropic", "claude-haiku-4-5"),
+        ("gemini", "gemini-x"),
+    ]
+    assert [t.llm_provider for t in svc._fallback_targets(configured, configured)] == [
+        "openai",
+        "gemini",
+    ]
+
+
+def test_fallback_order_for_display():
+    settings = with_fallback()
+    assert svc.fallback_order(settings) == [("openai", "gpt-4o-mini")]
+    assert svc.fallback_order(settings, "openai") == [("anthropic", "claude-haiku-4-5")]
+    assert svc.fallback_order(make_settings()) == []
+
+
+# --------------------------------------------------------------------------- fallback, streams
+
+
+def test_stream_error_on_open_falls_back(fake_anthropic, fake_openai):
+    fake_anthropic(status_error(litellm.APIError, 529))
+    fake_openai(FakeOpenAIStream(openai_chunks(DELTAS)))
+    stream = svc.stream_estimation(TRANSCRIPTION, with_fallback())
+    assert _drain(stream) == DELTAS
+    assert stream.result.provider == "openai"
+    assert stream.result.fallback.reason == "server_error"
+
+
+def test_stream_error_on_first_read_falls_back(fake_anthropic, fake_openai, caplog):
+    failing = FakeAnthropicStream(DELTAS, error=status_error(litellm.APIError, 529), error_after=0)
+    fake_anthropic(failing)
+    fake_openai(FakeOpenAIStream(openai_chunks(DELTAS)))
+    with caplog.at_level("INFO", logger="app.services.llm_service"):
+        stream = svc.stream_estimation(TRANSCRIPTION, with_fallback())
+        assert _drain(stream) == DELTAS
+    assert failing.closed
+    assert stream.result.provider == "openai"
+    (fallback,) = events(caplog, "llm_fallback")
+    assert fallback["streamed"] is True
+
+
+def test_stream_error_after_text_does_not_fall_back(fake_anthropic, fake_openai):
+    fake_anthropic(FakeAnthropicStream(DELTAS, error=connection_error(), error_after=1))
+    openai_client = fake_openai(FakeOpenAIStream(openai_chunks(DELTAS)))
+    stream = svc.stream_estimation(TRANSCRIPTION, with_fallback())
+    deltas, error = _drain_until(stream, svc.LLMUpstreamError)
+    assert deltas == DELTAS[:1] and error.reason == "connection"
+    assert openai_client.calls == []
+
+
+def test_cancelled_stream_does_not_fall_back(fake_anthropic, fake_openai, caplog):
+    anthropic_stream = FakeAnthropicStream(DELTAS)
+    fake_anthropic(anthropic_stream)
+    openai_client = fake_openai(FakeOpenAIStream(openai_chunks(DELTAS)))
+    with caplog.at_level("INFO", logger="app.services.llm_service"):
+        stream = svc.stream_estimation(TRANSCRIPTION, with_fallback())
+        next(stream)
+        stream.close()
+    assert anthropic_stream.closed and openai_client.calls == []
+    assert events(caplog, "estimation_cancelled") and not events(caplog, "llm_fallback")
+
+
+# --------------------------------------------------------------------------- real LiteLLM errors
+
+
+@pytest.mark.parametrize(
+    ("mock", "reason"),
+    [("litellm.RateLimitError", "rate_limited"), ("litellm.InternalServerError", "server_error")],
+)
+def test_real_litellm_error_path_maps_to_service_errors(monkeypatch, mock, reason):
+    """Regression: LiteLLM's retry path (num_retries) needs `tenacity`. Without it, every
+    provider error became a generic Exception. This runs the real litellm.completion, retries
+    included, with a simulated provider error (no network)."""
+    monkeypatch.setattr(
+        svc, "_completion", lambda **kwargs: litellm.completion(**kwargs, mock_response=mock)
+    )
+    with pytest.raises(svc.LLMUpstreamError) as info:
+        svc.generate_estimation(TRANSCRIPTION, make_settings())
+    assert info.value.reason == reason
+
+
+def test_importing_the_service_does_not_load_dotenv(tmp_path):
+    """Regression: in its default DEV mode LiteLLM loads `.env` into os.environ at import (API
+    keys included); the service turns that off. Run in a fresh interpreter, next to a `.env`."""
+    import subprocess
+    import sys
+
+    (tmp_path / ".env").write_text("ESTIMADOR_DOTENV_PROBE=leaked\nLLM_PROVIDERS=anthropic,x\n")
+    code = (
+        "import os, sys; sys.path.insert(0, sys.argv[1]); "
+        "import app.services.llm_service; "
+        "print(os.environ.get('ESTIMADOR_DOTENV_PROBE'), os.environ.get('LLM_PROVIDERS'))"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("LITELLM_MODE", "LLM_PROVIDERS")}
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(REPO_ROOT)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert out == "None None"
