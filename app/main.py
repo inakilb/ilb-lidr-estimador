@@ -20,7 +20,8 @@ from app.config import Settings, describe_config_error, get_settings
 from app.cors import ConfigurableCORSMiddleware
 from app.logging_config import configure_logging, get_logger
 from app.middleware import RequestIDMiddleware
-from app.routers import estimations
+from app.routers import config, estimations
+from app.schemas.config import FallbackTarget
 from app.services.cache import CacheUnavailable, get_cache
 from app.services.llm_service import fallback_order
 
@@ -86,16 +87,10 @@ app.add_middleware(ConfigurableCORSMiddleware)
 app.add_middleware(RequestIDMiddleware)
 
 app.include_router(estimations.router, prefix=API_PREFIX)
+app.include_router(config.router, prefix=API_PREFIX)
 
 
 # --------------------------------------------------------------------------- health
-
-
-class FallbackTarget(BaseModel):
-    """A provider of the fallback list, with the model it uses."""
-
-    provider: str = Field(examples=["openai"])
-    model: str = Field(examples=["gpt-4o-mini"])
 
 
 class LLMInfo(BaseModel):

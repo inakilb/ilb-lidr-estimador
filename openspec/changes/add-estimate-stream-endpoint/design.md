@@ -126,7 +126,7 @@ The event names keep the course's: `token`, `done`, `error`.
 
 An unexpected exception after the first token cannot reach the request ID middleware's generic 500, because the headers are already sent. The route therefore:
 
-- logs it with `log.exception("stream_failed")`;
+- logs it once as `estimation_failed` at ERROR level, with its traceback (`log.exception`) and `streamed` true;
 - sends the generic `error` event, without the message.
 
 ### 6. Where things live

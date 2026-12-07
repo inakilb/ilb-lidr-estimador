@@ -877,6 +877,17 @@ def default_model(settings: Settings, provider: str) -> str:
     return model_catalog.DEFAULT_MODELS[provider]
 
 
+def provider_models(settings: Settings, provider: str) -> list[str]:
+    """The models a request on `provider` may choose, for display: its default model first
+    (LLM_MODEL for the configured provider, even if it is not in the catalog), then the
+    provider's other catalog models in alphabetical order."""
+    first = default_model(settings, provider)
+    catalog = sorted(
+        name for name, info in model_catalog.MODELS.items() if info.provider == provider
+    )
+    return [first, *(name for name in catalog if name != first)]
+
+
 def _resolve_settings(settings: Settings, provider_name: str, model: str | None) -> Settings:
     """The settings for one request: the effective provider (its key must be configured) and
     model (a catalog model of that provider when given, else the provider's default)."""

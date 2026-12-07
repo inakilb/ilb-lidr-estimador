@@ -40,11 +40,26 @@ def test_swagger_and_openapi_metadata(api_client):
     assert spec["info"]["title"] == "Estimador de software (CAG)"
     assert spec["info"]["version"] == main.APP_VERSION == "0.1.0"
     assert "CAG" in spec["info"]["description"]
-    assert sorted(spec["paths"]) == ["/api/v1/estimate", "/health"]
+    assert sorted(spec["paths"]) == [
+        "/api/v1/config",
+        "/api/v1/context",
+        "/api/v1/estimate",
+        "/api/v1/estimate/stream",
+        "/health",
+    ]
 
 
 def test_estimate_route_mounted_under_api_v1(api_client):
     assert api_client.post("/api/v1/estimate", json={}).status_code == 422
+
+
+def test_stream_route_mounted_under_api_v1(api_client):
+    assert api_client.post("/api/v1/estimate/stream", json={}).status_code == 422
+
+
+def test_config_routes_mounted_under_api_v1(api_client):
+    assert api_client.get("/api/v1/config").status_code == 200
+    assert api_client.get("/api/v1/context").status_code == 200
 
 
 def test_scaffold_routes_removed(api_client):

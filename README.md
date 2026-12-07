@@ -17,6 +17,7 @@ transcripción → inyectar contexto estático (ejemplos) → LLM → estimació
 - Streamlit para la interfaz de chat
 - pydantic-settings + python-dotenv para la configuración
 - structlog para los logs estructurados (JSON en producción)
+- [sse-starlette](https://github.com/sysid/sse-starlette) para la estimación en _streaming_ (Server-Sent Events)
 - LLM: Anthropic (`claude-haiku-4-5`) por defecto. OpenAI (`gpt-4o-mini`) se puede elegir con `LLM_PROVIDER`, y más adelante se añadirán otros proveedores
 - [LiteLLM](https://docs.litellm.ai/) como única vía de llamada a los proveedores (el servicio no usa directamente sus SDK), fijado a una versión exacta: ver [Dependencias y cadena de suministro](#dependencias-y-cadena-de-suministro)
 
@@ -34,10 +35,12 @@ app/
 ├── report.py            # Informes HTML de la interfaz de chat (solo los usa Streamlit)
 ├── routers/
 │   ├── __init__.py
-│   └── estimations.py   # POST /api/v1/estimate
+│   ├── estimations.py   # POST /api/v1/estimate y POST /api/v1/estimate/stream (SSE)
+│   └── config.py        # GET /api/v1/config y GET /api/v1/context
 ├── schemas/
 │   ├── __init__.py
-│   └── estimation.py    # Modelos Pydantic de la petición y la respuesta
+│   ├── estimation.py    # Modelos Pydantic de la petición, la respuesta y los eventos SSE
+│   └── config.py        # Modelos de /api/v1/config y /api/v1/context
 ├── services/
 │   ├── __init__.py
 │   ├── llm_service.py   # Construcción del prompt y llamada al LLM
@@ -90,7 +93,11 @@ Con el servidor arrancado:
   "status": "ok",
   "version": "0.1.0",
   "environment": "development",
-  "llm": { "provider": "anthropic", "model": "claude-haiku-4-5", "fallbacks": [] },
+  "llm": {
+    "provider": "anthropic",
+    "model": "claude-haiku-4-5",
+    "fallbacks": []
+  },
   "cache": "disabled"
 }
 ```
@@ -105,7 +112,7 @@ Siempre responde 200. Si la configuración no es válida (por ejemplo, falta la 
 uv run streamlit run streamlit_app.py   # http://localhost:8501
 ```
 
-Streamlit (y `markdown`, para los informes HTML) está en el grupo de dependencias `ui`, que `uv sync` instala por defecto y que también está en `requirements.txt`. No hace falta arrancar el servidor FastAPI: la interfaz llama directamente al mismo servicio (`app/services/llm_service.py`), con el mismo system prompt y los mismos ejemplos que `POST /api/v1/estimate`.
+Streamlit (y `markdown`, para los informes HTML) está en el grupo de dependencias `ui`, que `uv sync` instala por defecto y que también está en `requirements.txt`. No hace falta arrancar el servidor FastAPI: la interfaz llama directamente al mismo servicio (`app/services/llm_service.py`), con el mismo system prompt y los mismos ejemplos que `POST /api/v1/estimate`. (Está previsto que pase a usar la API como cualquier otro cliente, con [`POST /api/v1/estimate/stream`](#estimación-en-streaming-sse).)
 
 - **Un mensaje, una estimación, en _streaming_.** Cada mensaje que envías es una transcripción y recibe su propia estimación, que aparece en pantalla según el modelo la escribe (`st.write_stream`). El modelo no ve los mensajes anteriores. El historial solo se mantiene en pantalla mientras dure la sesión del navegador; al recargar la página empieza vacío.
 - **Validación.** Se aplican los mismos límites que en el endpoint: entre 50 y 50.000 caracteres, sin contar los espacios del principio y del final. Si el texto no los cumple, la interfaz lo dice y no llama al LLM.
@@ -379,6 +386,85 @@ La `transcription` es obligatoria, debe tener al menos 50 caracteres (sin contar
 | 502    | El proveedor falla y reintentar no sirve (API key inválida, sin crédito, modelo inexistente), o la estimación sale incompleta                                          | Revisar la cuenta o la configuración   |
 | 503    | El proveedor no está disponible en este momento (límite de peticiones, sobrecarga, timeout)                                                                            | Reintentar tras `Retry-After` segundos |
 
+## Estimación en _streaming_ (SSE)
+
+`POST /api/v1/estimate/stream` recibe la misma petición que `POST /api/v1/estimate` (con las mismas opciones) y devuelve la estimación a medida que el modelo la escribe, como [Server-Sent Events](https://developer.mozilla.org/es/docs/Web/API/Server-sent_events). `-N` hace que curl muestre cada evento al llegar:
+
+```bash
+curl -N -X POST http://localhost:8000/api/v1/estimate/stream \
+  -H "Content-Type: application/json" \
+  -d @transcripciones/curso-landing.json
+```
+
+Respuesta (200, `text/event-stream`, abreviada):
+
+```text
+event: token
+data: {"text":"## Estimación: Landing Page"}
+
+event: token
+data: {"text":" con Blog e Integración HubSpot\n\n### Desglose de tareas\n"}
+
+...
+
+event: done
+data: {"estimation":"## Estimación: Landing Page con Blog e Integración HubSpot\n\n...","model":"claude-haiku-4-5","provider":"anthropic","usage":{...},"estimated_cost_usd":0.012921,"cache":{"status":"miss"},"fallback":null,...}
+```
+
+Cada evento lleva un `data` en JSON:
+
+| Evento  | `data`                                                                                         | Cuándo                                |
+| ------- | ---------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `token` | `{"text": ...}`: el siguiente trozo de la estimación                                           | Uno por fragmento, en orden           |
+| `done`  | La respuesta completa de `POST /api/v1/estimate` (estimación, tokens, coste, caché, respaldo…) | Al final, si todo ha ido bien         |
+| `error` | `{"status_code", "detail", "retryable", "reason"}`                                             | Al final, si falla tras el 1.er trozo |
+
+El texto va en JSON porque la estimación tiene saltos de línea (las filas de la tabla), y en SSE un salto de línea parte el evento. Las líneas que empiezan por `:` son comentarios para mantener viva la conexión; hay que ignorarlas.
+
+**Errores.** La respuesta no empieza hasta que llega el primer trozo de texto. Por eso, cualquier fallo anterior es un error HTTP normal, con el mismo código, `detail` y cabeceras que en `POST /api/v1/estimate`: 422 por validación, modelo o proveedor no válidos; 503 con `Retry-After` si el proveedor no está disponible (después de probar los [respaldos](#proveedores-de-respaldo)); 502 si falla sin remedio. Solo un fallo con texto ya enviado llega como evento `error`, con el código que habría tenido (`reason`: el motivo del proveedor, `incomplete` si la estimación sale truncada o `internal` si es un error inesperado, sin detalles). Con caché, un acierto empieza al instante; si no, la espera inicial es la del primer token del modelo (con reintentos y respaldos puede pasar del minuto), así que un cliente necesita un tiempo de lectura mayor.
+
+**Cancelar.** Si el cliente cierra la conexión (por ejemplo, `Ctrl+C` en curl), el servidor deja de pedir texto al proveedor en cuanto llega el trozo en curso: se registra `estimation_cancelled`, no se guarda en la caché y no se sigue pagando la generación. Por eso se usa `sse-starlette` y no la respuesta SSE nativa de FastAPI, que en una prueba nunca cerraba la generación al desconectarse el cliente.
+
+### Configuración y contexto para otros clientes
+
+Dos rutas de solo lectura dan a un cliente (como el chat) lo que necesita para mostrar sus opciones, sin llamar al LLM ni a Redis y sin ningún secreto:
+
+```bash
+curl -s http://localhost:8000/api/v1/config | jq
+```
+
+```json
+{
+  "provider": "anthropic",
+  "model": "claude-haiku-4-5",
+  "providers": [
+    {
+      "name": "anthropic",
+      "default_model": "claude-haiku-4-5",
+      "models": ["claude-haiku-4-5", "claude-haiku-5-5"],
+      "fallbacks": [{ "provider": "openai", "model": "gpt-4o-mini" }]
+    },
+    {
+      "name": "openai",
+      "default_model": "gpt-4o-mini",
+      "models": ["gpt-4o-mini", "gpt-6-luna"],
+      "fallbacks": [{ "provider": "anthropic", "model": "claude-haiku-4-5" }]
+    }
+  ],
+  "cache_enabled": true
+}
+```
+
+`providers` solo incluye los proveedores con API key configurada (el configurado primero), cada uno con su modelo por defecto, los modelos que puede pedir una petición y su lista de [respaldos](#proveedores-de-respaldo). `cache_enabled` indica si hay `REDIS_URL`; para saber si Redis responde, está `GET /health`.
+
+```bash
+curl -s http://localhost:8000/api/v1/context | jq '.system_prompts | keys, (.with_examples | length)'
+```
+
+`GET /api/v1/context` devuelve los dos system prompts (`with_examples` y `without_examples`), exactamente como los recibe el LLM, y los ejemplos (`examples`, cada uno con `meeting_summary` y `estimation`).
+
+Las tres rutas son públicas, igual que `POST /api/v1/estimate`; la autenticación con API key está prevista para más adelante.
+
 ## Caché de respuestas
 
 Si llega la misma transcripción con las mismas opciones, el servicio puede devolver la estimación guardada en Redis en lugar de volver a llamar al LLM: sin coste y en milisegundos. La API y el chat comparten la misma caché, porque está en el servicio (`app/services/cache.py`).
@@ -516,7 +602,7 @@ Todas las líneas comparten el formato: las nuestras, las de uvicorn y las de Li
 | `estimation_cancelled`        | WARNING | Un _streaming_ cerrado antes de terminar (por ejemplo, un mensaje nuevo en el chat). Incluye lo que se sabe en ese momento: modelo y versión, `provider_request_id`, `first_token_ms`, duración y caracteres recibidos (`output_chars`). Los tokens y `cost_usd_known` son `null` con los dos proveedores: LiteLLM solo informa el uso al final del _streaming_. Nunca se estiman. El importe exacto se consulta en la consola del proveedor con el `provider_request_id`                                                                                                                                                              |
 | `llm_request_failed`          | WARNING | El proveedor falla: tipo de error, código del proveedor, `Retry-After` y duración                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `llm_fallback`                | WARNING | La petición pasa al siguiente proveedor de `LLM_PROVIDERS`: desde qué proveedor y modelo, hacia cuál, el motivo (`reason`), el código del proveedor y si era _streaming_                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `estimation_failed`           | WARNING | El código HTTP con el que se responde a un error del servicio                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `estimation_failed`           | WARNING | El código HTTP con el que se responde a un error del servicio; `streamed` indica si fue un error HTTP (`false`) o un evento `error` de `POST /api/v1/estimate/stream` (`true`). Un error inesperado tras el primer trozo se registra aquí con nivel ERROR y su traza                                                                                                                                                                                                                                                                                                                                                                   |
 | `unhandled_exception`         | ERROR   | Error inesperado (un bug), con la traza completa. El cliente recibe un 500 genérico, sin detalles internos, pero con su `X-Request-ID`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Ejemplo real (`APP_ENV=production`, `transcripciones/curso-landing.json`):
@@ -656,7 +742,9 @@ uv export --no-emit-project --no-dev --format requirements-txt -o requirements.t
 - `LITELLM_MODE=PRODUCTION`: en su modo por defecto, LiteLLM carga `.env` en las variables de entorno del proceso al importarse, API keys incluidas. El servicio solo lee `.env` a través de `app/config.py`, así que se desactiva.
 - `tenacity` (`==9.2.1`) es una dependencia explícita: los reintentos de LiteLLM la necesitan, pero LiteLLM no la declara. Sin ella, cualquier error del proveedor se convertía en una excepción genérica (un 500 en la API); un test pasa ahora errores simulados por el `litellm.completion` real para evitarlo.
 
-Para actualizarlo: lee las notas de la versión, comprueba que no hay avisos de seguridad, ejecuta `uv lock --upgrade-package litellm`, vuelve a exportar `requirements.txt` y pasa los tests y la comprobación en vivo.
+**sse-starlette** (la misma librería que usa el curso) solo depende de `starlette` y `anyio`, que ya estaban instalados. Se eligió frente a la respuesta SSE nativa de FastAPI porque esta no cerraba la generación del proveedor al desconectarse el cliente (ver [Estimación en _streaming_](#estimación-en-streaming-sse)).
+
+Para actualizar LiteLLM: lee las notas de la versión, comprueba que no hay avisos de seguridad, ejecuta `uv lock --upgrade-package litellm`, vuelve a exportar `requirements.txt` y pasa los tests y la comprobación en vivo.
 
 ## Tests y CI
 
@@ -756,3 +844,4 @@ El código se desarrolla con [OpenSpec](https://github.com/Fission-AI/OpenSpec):
 | Extra    | Opciones en la interfaz e informe HTML para comparar estimaciones | Hecho  |
 | Extra    | Caché de respuestas en Redis (API y chat)                         | Hecho  |
 | Extra    | Proveedores de respaldo en orden (`LLM_PROVIDERS`)                | Hecho  |
+| Extra    | Endpoint de _streaming_ (SSE) y configuración para otros clientes | Hecho  |

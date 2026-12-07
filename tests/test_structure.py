@@ -111,6 +111,8 @@ def test_declared_dependencies():
 
     # The chat UI: group `ui`, installed by default (uv sync, requirements.txt), not in the image.
     assert "redis" in runtime, "the response cache client must be a runtime dependency"
+    # The SSE response of POST /api/v1/estimate/stream (closes the stream on disconnect).
+    assert "sse-starlette" in runtime
     assert "fakeredis" in _names(pyproject["dependency-groups"]["dev"])
     assert "fakeredis" not in runtime
     ui = _names(pyproject["dependency-groups"]["ui"])
@@ -121,7 +123,7 @@ def test_declared_dependencies():
 
 def test_requirements_txt_includes_the_ui():
     lines = (REPO_ROOT / "requirements.txt").read_text().splitlines()
-    for package in ("litellm", "streamlit", "markdown", "redis"):
+    for package in ("litellm", "sse-starlette", "streamlit", "markdown", "redis"):
         assert any(line.startswith(f"{package}==") for line in lines), package
     for package in ("fakeredis", "anthropic"):
         assert not any(line.startswith(f"{package}==") for line in lines), package

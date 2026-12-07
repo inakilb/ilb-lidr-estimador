@@ -296,3 +296,29 @@ class ErrorResponse(BaseModel):
     """Error body returned by FastAPI's HTTPException."""
 
     detail: str
+
+
+# --------------------------------------------------------------------------- stream events
+
+
+class TokenEvent(BaseModel):
+    """Data of a `token` event of `POST /api/v1/estimate/stream`: one text delta."""
+
+    text: str = Field(description="The next piece of the estimation's Markdown.")
+
+
+class StreamError(BaseModel):
+    """Data of an `error` event: a failure after the first token, when the HTTP status is
+    already sent. The fields mirror the HTTP error `POST /api/v1/estimate` would return."""
+
+    status_code: int = Field(description="The status code the non-streaming route would use.")
+    detail: str = Field(description="What failed; never contains an API key.")
+    retryable: bool = Field(description="Whether sending the same request later may succeed.")
+    reason: str = Field(
+        description=(
+            "Upstream failure reason (rate_limited, server_error, timeout, connection, "
+            "quota_exhausted, auth_error, rejected), incomplete for an unusable estimation, "
+            "or internal for an unexpected error."
+        ),
+        examples=["server_error"],
+    )

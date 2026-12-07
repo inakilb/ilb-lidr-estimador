@@ -257,6 +257,31 @@ def events(caplog: Any, name: str | None = None) -> list[dict[str, Any]]:
     return [e for e in found if name is None or e.get("event") == name]
 
 
+def sse_events(response: Any) -> list[tuple[str, Any]]:
+    """The Server-Sent Events of a streamed `httpx`/`TestClient` response, as (event, data)
+    pairs with the JSON data decoded. Keep-alive comments (lines starting with `:`) are
+    skipped; multi-line `data` fields are joined with newlines, as the SSE format says."""
+    found: list[tuple[str, Any]] = []
+    event, data = "message", []
+    for line in response.iter_lines():
+        if not line:
+            if data:
+                found.append((event, json.loads("\n".join(data))))
+            event, data = "message", []
+        elif line.startswith(":"):
+            continue
+        else:
+            field, _, value = line.partition(":")
+            value = value.removeprefix(" ")
+            if field == "event":
+                event = value
+            elif field == "data":
+                data.append(value)
+    if data:
+        found.append((event, json.loads("\n".join(data))))
+    return found
+
+
 # --------------------------------------------------------------------------- LiteLLM errors
 
 _ERRORS_BY_STATUS = {

@@ -6,8 +6,9 @@
 # tests/test_ci_workflow.py enforces the format.
 #
 # - test: locked install, ruff lint and format check, requirements.txt in sync with uv.lock,
-#   offline test suite, a smoke test of the real app started with uvicorn, and a smoke test
-#   of the Streamlit chat UI (streamlit run, dummy keys, no LLM calls, no cost).
+#   offline test suite, a smoke test of the real app started with uvicorn (every API route,
+#   no LLM calls), and a smoke test of the Streamlit chat UI (streamlit run, dummy keys,
+#   no LLM calls, no cost).
 # - docker: builds the image, runs the container with dummy keys, waits until Docker
 #   reports it healthy and checks /health and /docs (no LLM calls, no secrets).
 # - live: optional, manual only (Actions > CI > Run workflow > live). Sends one real
@@ -85,7 +86,7 @@ jobs:
           echo "::error::the service did not start within 30 s"
           exit 1
 
-      - name: Smoke test (/health, /docs, empty transcription)
+      - name: Smoke test (/health, /docs, empty transcription, config endpoints)
         run: |
           code=$(curl -s -o health.json -w '%{http_code}' http://localhost:8000/health)
           echo "GET /health -> $code: $(cat health.json)"
@@ -100,6 +101,21 @@ jobs:
             -H "Content-Type: application/json" -d @transcripciones/vacia.json)
           echo "POST /api/v1/estimate (vacia.json) -> $code"
           test "$code" = 422
+
+          code=$(curl -s -o empty-stream.json -w '%{http_code}' -X POST \
+            http://localhost:8000/api/v1/estimate/stream \
+            -H "Content-Type: application/json" -d @transcripciones/vacia.json)
+          echo "POST /api/v1/estimate/stream (vacia.json) -> $code"
+          test "$code" = 422
+
+          code=$(curl -s -o config.json -w '%{http_code}' http://localhost:8000/api/v1/config)
+          echo "GET /api/v1/config -> $code: $(cat config.json)"
+          test "$code" = 200
+          python3 -c "import json; b = json.load(open('config.json')); assert b['provider'] == 'anthropic', b"
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/api/v1/context)
+          echo "GET /api/v1/context -> $code"
+          test "$code" = 200
 
       - name: Start the chat UI (streamlit run, dummy keys)
         env:

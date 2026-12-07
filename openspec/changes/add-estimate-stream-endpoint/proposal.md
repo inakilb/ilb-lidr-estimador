@@ -42,6 +42,7 @@ This change is the first of two:
 - `fastapi-app`: the application also mounts the config router under `/api/v1`.
 - `project-structure`: `sse-starlette` is a declared runtime dependency.
 - `ci-pipeline`: the smoke test of the running service also checks `GET /api/v1/config`, `GET /api/v1/context` and the 422 of the stream endpoint for an empty transcription.
+- `structured-logging`: `estimation_failed` also carries `streamed` (HTTP error or `error` event), and is logged at ERROR with the traceback for an unexpected exception during a stream.
 
 ## Impact
 

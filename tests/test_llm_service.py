@@ -544,6 +544,30 @@ def test_available_providers():
     assert svc.available_providers(only_openai) == ["openai"]
 
 
+def test_provider_models_default_first():
+    assert svc.provider_models(make_settings(), "anthropic") == [
+        "claude-haiku-4-5",
+        "claude-haiku-5-5",
+    ]
+    assert svc.provider_models(both_keys(), "openai") == ["gpt-4o-mini", "gpt-6-luna"]
+
+
+def test_provider_models_with_llm_model():
+    settings = make_settings(llm_model="claude-haiku-5-5")
+    assert svc.provider_models(settings, "anthropic") == ["claude-haiku-5-5", "claude-haiku-4-5"]
+    # LLM_MODEL only applies to the configured provider.
+    assert svc.provider_models(settings, "openai")[0] == "gpt-4o-mini"
+
+
+def test_provider_models_with_an_off_catalog_llm_model():
+    settings = make_settings(llm_model="claude-future-9")
+    assert svc.provider_models(settings, "anthropic") == [
+        "claude-future-9",
+        "claude-haiku-4-5",
+        "claude-haiku-5-5",
+    ]
+
+
 def test_evaluate_false_skips_the_evaluation(fake_anthropic, monkeypatch):
     def forbidden(text):
         raise AssertionError("evaluate_estimation must not be called")

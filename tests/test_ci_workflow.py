@@ -63,3 +63,13 @@ def test_workflow_parses_and_keeps_its_jobs():
     ]
     assert len(setup_uv) == 2
     assert all(step["with"] == {"enable-cache": True, "prune-cache": True} for step in setup_uv)
+
+
+def test_smoke_test_checks_every_api_route_without_llm_calls():
+    """The smoke step reaches each API route without spending: an empty transcription for
+    the estimation routes (422), plain GETs for the config routes (spec: ci-pipeline)."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    for route in ("/health", "/docs", "/api/v1/config", "/api/v1/context"):
+        assert f"http://localhost:8000{route}" in text, route
+    for route in ("/api/v1/estimate ", "/api/v1/estimate/stream "):
+        assert f"POST {route}(vacia.json)" in text, route
