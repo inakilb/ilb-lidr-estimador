@@ -29,7 +29,7 @@ The application SHALL log at least these events:
 | `estimation_incomplete` | WARNING | the same fields as `estimation_generated`, plus `reason` (`truncated`, `refused` or `empty`) |
 | `estimation_cancelled` | WARNING | `provider`, `model`, `model_snapshot`, `provider_request_id`, `use_examples`, `transcription_chars`, `output_chars` (text received before closing), `first_token_ms` (null if no text arrived), `llm_duration_ms` (until closing), `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens` (null for both providers: usage arrives only at the end of a stream), `cost_usd_known` (null: no token count is known before the end) |
 | `llm_request_failed` | WARNING | `provider`, `model`, `error_type` (the service error class), `retryable`, `upstream_status` (when the provider returned one), `retry_after` (when given), `error`, `llm_duration_ms` |
-| `estimation_failed` | WARNING | `status_code`, `error_type`, and `error` (the message) only for errors the service did not already log (an unsupported model or provider) |
+| `estimation_failed` | WARNING (ERROR for an unexpected exception during a stream, with its traceback) | `status_code`, `error_type`, `streamed` (`false` for an HTTP error, `true` for an `error` event of `POST /api/v1/estimate/stream`), and `error` (the message) only for errors the service did not already log (an unsupported model or provider) |
 
 A provider failure SHALL produce exactly one `llm_request_failed` event (in the service) and one `estimation_failed` event (in the router, for the HTTP mapping), not two descriptions of the same failure. `llm_duration_ms` SHALL measure only the provider call, with a monotonic clock.
 
@@ -62,6 +62,11 @@ A provider failure SHALL produce exactly one `llm_request_failed` event (in the 
 
 - **WHEN** an Anthropic or OpenAI stream is closed before its usage chunk
 - **THEN** `estimation_cancelled` has null token counts and a null `cost_usd_known`, and no estimated values
+
+#### Scenario: Failure logged with its transport
+
+- **WHEN** an estimation fails with an HTTP error, or with an `error` event after the first streamed token
+- **THEN** one `estimation_failed` event is logged with `streamed` `false` or `true` respectively
 
 ### Requirement: Renderer by environment
 

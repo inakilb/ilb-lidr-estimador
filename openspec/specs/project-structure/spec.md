@@ -41,6 +41,7 @@ The repository root SHALL contain `pyproject.toml`, `uv.lock`, `.gitignore` and 
 - `fastapi`, `uvicorn[standard]`, `pydantic-settings`, `python-dotenv`;
 - `redis` (the response cache client);
 - `litellm` (the single LLM call path);
+- `sse-starlette` (the Server-Sent Events response of `POST /api/v1/estimate/stream`, which closes the stream when the client disconnects);
 - `openai` (used by LiteLLM, and listed in the course setup).
 
 `anthropic` SHALL NOT be declared: Anthropic is reached through LiteLLM.
@@ -56,7 +57,7 @@ Because LiteLLM was published compromised on PyPI in 2026 (1.82.7, 1.82.8, 1.107
 #### Scenario: Dependencies resolve from the lock
 
 - **WHEN** `uv sync --locked` is run on a clean checkout
-- **THEN** the command succeeds and installs all declared dependencies, LiteLLM, Streamlit, Markdown and Redis included
+- **THEN** the command succeeds and installs all declared dependencies, LiteLLM, sse-starlette, Streamlit, Markdown and Redis included
 
 #### Scenario: Streamlit available
 
@@ -66,7 +67,7 @@ Because LiteLLM was published compromised on PyPI in 2026 (1.82.7, 1.82.8, 1.107
 #### Scenario: pip users get the UI and the cache client
 
 - **WHEN** `requirements.txt` is read
-- **THEN** it pins `litellm`, `streamlit`, `markdown` and `redis` with hashes, and not `fakeredis` or `anthropic`
+- **THEN** it pins `litellm`, `sse-starlette`, `streamlit`, `markdown` and `redis` with hashes, and not `fakeredis` or `anthropic`
 
 #### Scenario: LiteLLM pinned safely
 
