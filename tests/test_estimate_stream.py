@@ -97,6 +97,13 @@ def test_done_carries_the_full_response(client_with, fake_anthropic):
     assert done.validation is not None
 
 
+def test_done_carries_the_stream_timings(client_with, fake_anthropic):
+    fake_anthropic(FakeAnthropicStream(DELTAS))
+    _, found = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+    done = found[-1][1]
+    assert done["llm_duration_ms"] >= 0 and done["first_token_ms"] >= 0
+
+
 def test_each_token_is_one_json_line(client_with, fake_anthropic):
     fake_anthropic(FakeAnthropicStream(DELTAS))
     client = client_with(make_settings())

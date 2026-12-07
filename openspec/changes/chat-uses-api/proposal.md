@@ -21,7 +21,7 @@ This change makes the chat a plain HTTP client of those endpoints, as in the cou
   - The httpx client is injectable, so tests can use `TestClient(app)`.
 - **The chat becomes API-only.** `streamlit_app.py` no longer imports `app.services`, `app.config` or `app.model_catalog`. It keeps importing:
   - `app.report`, for the HTML reports;
-  - `app.schemas.estimation`, for the length constants used in its messages;
+  - `app.schemas.limits`, a new dependency-free module holding the length constants used in its messages (moved out of `app.schemas.estimation`, which imports the service and LiteLLM);
   - `app.logging_config`.
 
   **BREAKING (local use):** the API must be running for the chat to work (`uv run uvicorn app.main:app`).
@@ -71,7 +71,7 @@ None: the client is part of the chat (`streamlit-chat`).
 - **Code:**
   - `streamlit_app.py` is largely rewired.
   - New `api_client.py`.
-  - `app/schemas/estimation.py` gets the two timing fields.
+  - `app/schemas/estimation.py` gets the two timing fields; the length limits move to `app/schemas/limits.py` (re-exported).
 - **API:** additive response fields on `POST /api/v1/estimate` and in the `done` event. No route changes.
 - **Tests:**
   - `tests/test_streamlit_app.py` runs the chat against `TestClient(app)` with `_completion` faked, so the suites stay end to end and offline.

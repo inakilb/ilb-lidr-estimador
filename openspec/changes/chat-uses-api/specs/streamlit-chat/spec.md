@@ -100,7 +100,7 @@ The repository root SHALL contain `streamlit_app.py`, a Streamlit application st
 #### Scenario: No service imports
 
 - **WHEN** `streamlit_app.py` is read
-- **THEN** it imports nothing from `app.services`, `app.config` or `app.model_catalog`
+- **THEN** it imports nothing from `app.services`, `app.config` or `app.model_catalog`, and importing its modules in a fresh interpreter loads neither `app.services` nor LiteLLM
 
 ### Requirement: One transcription, one estimation
 
@@ -203,7 +203,8 @@ The explanation SHALL follow the failure:
 | 502 or a non-retryable upstream `error` event | provider error |
 | `reason` `incomplete` | no complete estimation was produced |
 | 422 (other than validation) or 501 | unsupported configuration |
-| 500 or `reason` `internal` | the estimation could not be generated |
+| HTTP 500 (the API's configuration is invalid) | the API is misconfigured, with its `detail` (variables named, no values) |
+| `reason` `internal` | the estimation could not be generated |
 | unreachable or timed out | the API is not available at `ESTIMATOR_API_BASE_URL`, with how to start it |
 
 When the error comes after part of the text was shown, the message SHALL say that the partial text was discarded, and only the error SHALL be stored in the conversation.

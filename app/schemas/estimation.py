@@ -10,12 +10,9 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import LLMProvider
+from app.schemas.limits import MAX_TRANSCRIPTION_CHARS, MIN_TRANSCRIPTION_CHARS
 from app.services.evaluation import EstimationEvaluation
 from app.services.llm_service import EstimationResult
-
-# Same minimum as the course (session_2), counted after trimming surrounding whitespace.
-MIN_TRANSCRIPTION_CHARS = 50
-MAX_TRANSCRIPTION_CHARS = 50_000
 
 EXAMPLE_TRANSCRIPTION = (
     "En la reunión con el equipo de marketing, el cliente explicó que necesita una landing "
@@ -252,6 +249,17 @@ class EstimationResponse(BaseModel):
     )
     generated_at: datetime = Field(description="When the estimation was generated (UTC).")
     use_examples: bool = Field(description="Whether the system prompt included the examples.")
+    llm_duration_ms: float | None = Field(
+        description="How long the LLM call took, in milliseconds; null on a response cache hit.",
+        examples=[8776.0],
+    )
+    first_token_ms: float | None = Field(
+        description=(
+            "Time to the first text delta, in milliseconds, for a streamed estimation "
+            "(POST /api/v1/estimate/stream); null for POST /api/v1/estimate."
+        ),
+        examples=[1240.0],
+    )
     validation: EstimationValidation | None = Field(
         description=(
             "Automatic structural and arithmetic evaluation of the estimation; null when the "
@@ -282,6 +290,8 @@ class EstimationResponse(BaseModel):
             estimated_cost_usd=result.estimated_cost_usd,
             generated_at=datetime.now(UTC),
             use_examples=result.use_examples,
+            llm_duration_ms=result.llm_duration_ms,
+            first_token_ms=result.first_token_ms,
             validation=(
                 EstimationValidation.from_evaluation(result.evaluation)
                 if result.evaluation is not None

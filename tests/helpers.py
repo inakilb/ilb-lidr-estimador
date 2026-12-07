@@ -20,6 +20,7 @@ from litellm.types.utils import (
 )
 from pydantic import SecretStr
 
+import api_client
 from app.config import Settings
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -259,27 +260,8 @@ def events(caplog: Any, name: str | None = None) -> list[dict[str, Any]]:
 
 def sse_events(response: Any) -> list[tuple[str, Any]]:
     """The Server-Sent Events of a streamed `httpx`/`TestClient` response, as (event, data)
-    pairs with the JSON data decoded. Keep-alive comments (lines starting with `:`) are
-    skipped; multi-line `data` fields are joined with newlines, as the SSE format says."""
-    found: list[tuple[str, Any]] = []
-    event, data = "message", []
-    for line in response.iter_lines():
-        if not line:
-            if data:
-                found.append((event, json.loads("\n".join(data))))
-            event, data = "message", []
-        elif line.startswith(":"):
-            continue
-        else:
-            field, _, value = line.partition(":")
-            value = value.removeprefix(" ")
-            if field == "event":
-                event = value
-            elif field == "data":
-                data.append(value)
-    if data:
-        found.append((event, json.loads("\n".join(data))))
-    return found
+    pairs with the JSON data decoded, parsed by the chat's own parser (`api_client`)."""
+    return list(api_client.sse_events(response.iter_lines()))
 
 
 # --------------------------------------------------------------------------- LiteLLM errors

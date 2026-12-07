@@ -73,3 +73,18 @@ def test_smoke_test_checks_every_api_route_without_llm_calls():
         assert f"http://localhost:8000{route}" in text, route
     for route in ("/api/v1/estimate ", "/api/v1/estimate/stream "):
         assert f"POST {route}(vacia.json)" in text, route
+
+
+def test_chat_smoke_test_runs_against_the_api_without_keys():
+    """The chat UI step points the chat at the API started earlier and holds no API key
+    (spec: ci-pipeline, smoke test of the chat UI)."""
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["test"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    service = next(i for i, n in enumerate(names) if n.startswith("Start the service"))
+    chat = next(i for i, n in enumerate(names) if n.startswith("Start the chat UI"))
+    assert service < chat
+    env = steps[chat]["env"]
+    assert env["ESTIMATOR_API_BASE_URL"] == "http://localhost:8000"
+    assert not [name for name in env if name.endswith("_API_KEY")]

@@ -74,6 +74,7 @@ def test_env_example_has_only_empty_values():
         "REDIS_USERNAME",
         "REDIS_PASSWORD",
         "CACHE_TTL_SECONDS",
+        "ESTIMATOR_API_BASE_URL",  # read only by the chat (api_client.ChatSettings)
     }
     found = {}
     for line in (REPO_ROOT / ".env.example").read_text().splitlines():
@@ -116,7 +117,7 @@ def test_declared_dependencies():
     assert "fakeredis" in _names(pyproject["dependency-groups"]["dev"])
     assert "fakeredis" not in runtime
     ui = _names(pyproject["dependency-groups"]["ui"])
-    assert {"streamlit", "markdown"} <= ui, f"missing ui dependencies: {ui}"
+    assert {"streamlit", "markdown", "httpx"} <= ui, f"missing ui dependencies: {ui}"
     assert not {"streamlit", "markdown"} & runtime
     assert "ui" in pyproject["tool"]["uv"]["default-groups"]
 

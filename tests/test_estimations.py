@@ -75,6 +75,8 @@ def test_success_returns_course_fields_and_extras(api_client, service):
         "estimated_cost_usd",
         "generated_at",
         "use_examples",
+        "llm_duration_ms",
+        "first_token_ms",
         "validation",
         "cache",
         "fallback",
@@ -365,7 +367,9 @@ def test_cached_response_reports_the_saved_call(monkeypatch, fake_anthropic):
         app.dependency_overrides.clear()
 
     assert first["cache"] == {"status": "miss"}
+    assert first["llm_duration_ms"] >= 0 and first["first_token_ms"] is None
     assert second["cache"]["status"] == "hit"
+    assert second["llm_duration_ms"] is None  # a hit makes no LLM call
     assert second["usage"] == {
         "input_tokens": 0,
         "output_tokens": 0,

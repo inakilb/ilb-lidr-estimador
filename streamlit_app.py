@@ -1,18 +1,23 @@
 """Streamlit chat for the CAG estimator: paste a meeting transcription, get an estimation.
 
-Run from the repository root with `uv run streamlit run streamlit_app.py`.
+Run from the repository root, with the API running:
 
-Each message is one transcription and gets one independent estimation, streamed in process
-by `app.services.llm_service.stream_estimation()`, with the same system prompt (role +
-`ESTIMATION_EXAMPLES`) and request as `POST /api/v1/estimate`. Earlier turns are never sent to
-the LLM: `st.session_state` only keeps the conversation on screen. Keys come from `.env`
-through `app.config.get_settings()`, as for the API.
+    uv run uvicorn app.main:app            # the API, http://localhost:8000
+    uv run streamlit run streamlit_app.py  # this chat, http://localhost:8501
+
+The chat is a client of the API, like any other frontend (`api_client`): each message is one
+transcription, sent to `POST /api/v1/estimate/stream` with the sidebar options, and its
+estimation is streamed from the `token` events; the `done` event's `EstimationResponse` gives
+the metrics. Earlier turns are never sent: `st.session_state` only keeps the conversation on
+screen. The API validates the text (its 422 becomes a warning) and holds the API keys; the chat
+reads only `ESTIMATOR_API_BASE_URL`, `APP_ENV` and `LOG_LEVEL`.
 
 The sidebar shows the metrics of the latest estimation (stored with each reply as
-`reply["metrics"]`), the request options (model, examples, evaluation) used for the next
-message, the session section (comparison report, clear history), the system prompt and the CAG
-examples. Each estimation can be downloaded as an HTML report (`app.report`), built in memory:
-nothing is stored on the server.
+`reply["metrics"]`), the request options from `GET /api/v1/config` (provider, model, examples,
+evaluation, cache) used for the next message, the session section (comparison report, clear
+history), and the system prompt and CAG examples from `GET /api/v1/context`. Each estimation
+can be downloaded as an HTML report (`app.report`), built in memory: nothing is stored on the
+server.
 """
 
 from collections.abc import Iterator
@@ -22,9 +27,8 @@ from typing import Any
 import streamlit as st
 from pydantic import ValidationError
 
-from app import model_catalog
-from app.config import Settings, describe_config_error, get_settings
-from app.context.examples import ESTIMATION_EXAMPLES
+import api_client
+from api_client import ApiError, ApiUnavailable, ChatSettings, EstimatorClient
 from app.logging_config import configure_logging, get_logger
 from app.report import (
     ReportEntry,
@@ -37,27 +41,7 @@ from app.report import (
     estimation_report,
     fallback_note,
 )
-from app.schemas.estimation import (
-    MAX_TRANSCRIPTION_CHARS,
-    MIN_TRANSCRIPTION_CHARS,
-    EstimationRequest,
-)
-from app.services.llm_service import (
-    PROVIDERS,
-    EstimationResult,
-    EstimationStream,
-    IncompleteEstimationError,
-    LLMServiceError,
-    LLMUpstreamError,
-    ProviderNotConfiguredError,
-    UnsupportedModelError,
-    UnsupportedProviderError,
-    available_providers,
-    build_system_prompt,
-    default_model,
-    fallback_order,
-    stream_estimation,
-)
+from app.schemas.limits import MAX_TRANSCRIPTION_CHARS, MIN_TRANSCRIPTION_CHARS
 
 log = get_logger("app.streamlit_app")
 
@@ -78,16 +62,23 @@ INTERRUPTED = (
     "terminara. Vuelve a enviar la transcripción si la necesitas."
 )
 EXAMPLES_NOT_SENT = "Con las opciones actuales, los ejemplos no se envían al modelo."
+NO_PROVIDERS = "La API no tiene ningún proveedor disponible (ninguno con API key)."
+NO_KEY_HINT = "Solo aparecen los proveedores con API key configurada en la API."
+CONTEXT_UNAVAILABLE = "No se ha podido cargar desde la API."
+START_API = "Arráncala con `uv run uvicorn app.main:app`"
+INVALID_BASE_URL = (
+    "`ESTIMATOR_API_BASE_URL` no es válida: debe ser una URL `http(s)://host[:puerto]`, sin ruta."
+)
 
 # An assistant reply: {"role": "assistant", "kind": ..., "content": str}, plus "metrics"
-# (see `estimation_metrics`) on estimations; kind: "estimation", "invalid" (warning), "error".
+# (see `metrics_from_response`) on estimations; kind: "estimation", "invalid" (warning), "error".
 Message = dict[str, Any]
 # A conversation turn: {"transcription": str, "reply": Message | None}. `reply` stays None
 # while the turn is being answered, and is set by the run that answers it, whenever it ends.
 Turn = dict[str, Any]
 # The request options chosen in the sidebar: {"provider": str | None, "model": str | None,
-# "use_examples": bool, "evaluate": bool}; provider and model are None when the settings are
-# invalid (the call then fails anyway).
+# "use_examples": bool, "evaluate": bool, "use_cache": bool}; provider and model are None when
+# the API's configuration could not be loaded (the API then uses its defaults).
 Options = dict[str, Any]
 DEFAULT_OPTIONS: Options = {
     "provider": None,
@@ -101,57 +92,53 @@ DEFAULT_OPTIONS: Options = {
 # --------------------------------------------------------------------------- logic
 
 
-def estimation_metrics(result: EstimationResult, created_at: datetime) -> dict[str, Any]:
-    """The summary of a call stored with its reply: what the sidebar shows and the reports
-    reuse. Plain values only (JSON-serialisable); no transcription, estimation text or key.
-    `created_at` is when the message was sent (local time, with offset)."""
-    evaluation = result.evaluation
+def metrics_from_response(done: dict[str, Any], created_at: datetime) -> dict[str, Any]:
+    """The summary of a call stored with its reply, from the `done` event's
+    `EstimationResponse`: what the sidebar shows and the reports reuse. Plain values only; no
+    transcription, estimation text or key. `created_at` is when the message was sent (local
+    time, with offset)."""
+    usage = done["usage"]
+    validation = done.get("validation")
+    cache = done.get("cache") or {}
+    fallback = done.get("fallback")
     return {
-        "provider": result.provider,
-        "model": result.model,
-        "input_tokens": result.input_tokens,
-        "cache_read_input_tokens": result.cache_read_input_tokens,
-        "cache_creation_input_tokens": result.cache_creation_input_tokens,
-        "output_tokens": result.output_tokens,
-        "estimated_cost_usd": result.estimated_cost_usd,
-        "llm_duration_ms": result.llm_duration_ms,
-        "first_token_ms": result.first_token_ms,
-        "use_examples": result.use_examples,
-        # The service attaches an evaluation exactly when the request asked for one.
-        "evaluate": evaluation is not None,
+        "provider": done["provider"],
+        "model": done["model"],
+        "input_tokens": usage["input_tokens"],
+        "cache_read_input_tokens": usage["cache_read_input_tokens"],
+        "cache_creation_input_tokens": usage["cache_creation_input_tokens"],
+        "output_tokens": usage["output_tokens"],
+        "estimated_cost_usd": done.get("estimated_cost_usd"),
+        "llm_duration_ms": done.get("llm_duration_ms"),
+        "first_token_ms": done.get("first_token_ms"),
+        "use_examples": done.get("use_examples", True),
+        # The API returns a validation exactly when the request asked for one.
+        "evaluate": validation is not None,
         "created_at": created_at.isoformat(timespec="seconds"),
-        "score": evaluation.score if evaluation else None,
-        "failed_checks": list(evaluation.failed) if evaluation else None,
+        "score": validation["score"] if validation else None,
+        "failed_checks": (
+            [name for name, ok in validation["checks"].items() if ok is False]
+            if validation
+            else None
+        ),
         # Response cache: on a hit this request cost nothing; the saved call is recorded.
-        "cache_status": result.cache_status,
-        "cached_at": result.cache_saved.cached_at if result.cache_saved else None,
-        "saved_cost_usd": result.cache_saved.estimated_cost_usd if result.cache_saved else None,
+        "cache_status": cache.get("status"),
+        "cached_at": cache.get("cached_at"),
+        "saved_cost_usd": cache.get("saved_cost_usd"),
         # Fallback (LLM_PROVIDERS): what was requested and what failed; provider and model above
         # are the ones that answered.
-        "fallback_from_provider": result.fallback.requested_provider if result.fallback else None,
-        "fallback_from_model": result.fallback.requested_model if result.fallback else None,
-        "fallback_reason": result.fallback.reason if result.fallback else None,
+        "fallback_from_provider": fallback["requested_provider"] if fallback else None,
+        "fallback_from_model": fallback["requested_model"] if fallback else None,
+        "fallback_reason": fallback["reason"] if fallback else None,
         "fallback_attempts": (
             [
-                {"provider": a.provider, "model": a.model, "reason": a.reason}
-                for a in result.fallback.attempts
+                {"provider": a["provider"], "model": a["model"], "reason": a["reason"]}
+                for a in fallback["attempts"]
             ]
-            if result.fallback
+            if fallback
             else None
         ),
     }
-
-
-def model_choices(settings: Settings, provider: str | None = None) -> list[str]:
-    """The models offered in the sidebar for `provider` (default: the configured one): its
-    default model first (LLM_MODEL for the configured provider, even if it is not in the
-    catalog), then its other catalog models."""
-    provider = provider or settings.llm_provider
-    first = default_model(settings, provider)
-    catalog = sorted(
-        name for name, info in model_catalog.MODELS.items() if info.provider == provider
-    )
-    return [first, *(name for name in catalog if name != first)]
 
 
 def report_entries(turns: list[Turn]) -> tuple[list[ReportEntry], int]:
@@ -174,12 +161,15 @@ def latest_metrics(turns: list[Turn]) -> tuple[dict[str, Any] | None, bool]:
     return None, bool(turns)
 
 
-def validate_transcription(text: str) -> str | None:
-    """Check the text with the endpoint's request schema; return an error message or None."""
-    try:
-        EstimationRequest(transcription=text)
-    except ValidationError:
-        if len(text) > MAX_TRANSCRIPTION_CHARS:
+def transcription_problem(error: ApiError, text: str) -> str | None:
+    """The Spanish warning for the API's 422 on the transcription's length, or None when the
+    error is about something else. The API validates; the lengths only word the message."""
+    if error.status_code != 422 or not isinstance(error.detail, list):
+        return None
+    for item in error.detail:
+        if list(item.get("loc", []))[-1:] != ["transcription"]:
+            continue
+        if item.get("type") == "string_too_long":
             return (
                 f"La transcripción es demasiado larga: el máximo son "
                 f"{es_number(MAX_TRANSCRIPTION_CHARS)} caracteres y tiene "
@@ -193,20 +183,33 @@ def validate_transcription(text: str) -> str | None:
     return None
 
 
-def _error_message(error: LLMServiceError) -> str:
-    """A short Spanish explanation plus the service's message (safe: no key, no text)."""
-    if isinstance(error, LLMUpstreamError):
-        if error.retryable:
-            intro = "El proveedor del LLM no está disponible ahora mismo. Vuelve a intentarlo."
-        else:
-            intro = "Error del proveedor del LLM."
-    elif isinstance(error, IncompleteEstimationError):
+def api_problem(error: Exception) -> str:
+    """Why the API could not be used, in Spanish (no key, no transcription)."""
+    if isinstance(error, ApiUnavailable):
+        return (
+            f"La API no está disponible en `{error.base_url}`. {START_API} o revisa "
+            "`ESTIMATOR_API_BASE_URL`."
+        )
+    if isinstance(error, ApiError) and error.status_code == 500:
+        return f"La API no está bien configurada (revisa su `.env`): {error.detail}"
+    if isinstance(error, ApiError):
+        return f"La API respondió con un error ({error.status_code}): {error.detail}"
+    return INVALID_BASE_URL
+
+
+def error_message(error: ApiError | ApiUnavailable) -> str:
+    """A short Spanish explanation plus the API's message (safe: no key, no text)."""
+    if isinstance(error, ApiUnavailable) or (error.status_code == 500 and error.reason is None):
+        return api_problem(error)  # unreachable, or the API's own configuration is invalid
+    if error.retryable:
+        intro = "El proveedor del LLM no está disponible ahora mismo. Vuelve a intentarlo."
+    elif error.reason == "incomplete":
         intro = "El modelo no devolvió una estimación completa."
-    elif isinstance(
-        error, (UnsupportedProviderError, UnsupportedModelError, ProviderNotConfiguredError)
-    ):
+    elif error.status_code in (422, 501):
         intro = "Configuración no soportada."
-    else:
+    elif error.status_code == 502:
+        intro = "Error del proveedor del LLM."
+    else:  # 500, an internal error event, or anything unexpected
         intro = "No se pudo generar la estimación."
     return f"{intro}\n\nDetalle: {error}"
 
@@ -218,69 +221,83 @@ def _configure_logging_once(app_env: str, log_level: str) -> bool:
     return True
 
 
-def _load_settings() -> Settings:
-    """Read and validate the settings (from `.env` / environment) and set up logging."""
-    settings = get_settings()
+def _load_settings() -> ChatSettings | None:
+    """Read the chat's settings (from `.env` / environment) and set up logging; None when
+    `ESTIMATOR_API_BASE_URL` is invalid (the page shows why)."""
+    try:
+        settings = ChatSettings()
+    except ValidationError:
+        _configure_logging_once("development", "INFO")
+        return None
     _configure_logging_once(settings.app_env, settings.log_level)
     return settings
 
 
+def _fetch(client: EstimatorClient | None, what: str) -> tuple[dict[str, Any] | None, str | None]:
+    """`client.config()` or `client.context()`, and the problem to show when it fails."""
+    if client is None:
+        return None, INVALID_BASE_URL
+    try:
+        return getattr(client, what)(), None
+    except (ApiError, ApiUnavailable) as e:
+        return None, api_problem(e)
+
+
 def stream_reply(
-    text: str, options: Options | None = None, created_at: datetime | None = None
+    client: EstimatorClient | None,
+    text: str,
+    options: Options | None = None,
+    created_at: datetime | None = None,
 ) -> Message:
     """Stream the estimation of one transcription, with the sidebar options, into the current
     assistant message.
 
-    Returns the message to store: the final estimation, or the error (partial text, if any,
-    is discarded). The stream is always closed when this returns or is interrupted (a new
-    message makes Streamlit stop the run), so an abandoned estimation stops at once and is
-    logged as cancelled by the service.
+    Returns the message to store: the final estimation, the validation warning, or the error
+    (partial text, if any, is discarded). The stream is always closed when this returns or is
+    interrupted (a new message makes Streamlit stop the run), which closes the HTTP response:
+    the API then stops the estimation and logs it as cancelled.
     """
-    try:
-        settings = _load_settings()
-    except ValidationError as e:
-        log.warning("ui_estimation_failed", error_type="InvalidConfiguration")
-        message = f"Configuración no válida (revisa `.env`): {describe_config_error(e)}"
-        st.error(message)
-        return _assistant("error", message)
+    if client is None:
+        log.warning("ui_estimation_failed", status_code=None, reason="invalid_base_url")
+        st.error(INVALID_BASE_URL)
+        return _assistant("error", INVALID_BASE_URL)
 
+    options = {**DEFAULT_OPTIONS, **(options or {})}
+    created_at = created_at or datetime.now().astimezone()
+    stream = client.stream_estimation(text, options)
     shown: list[str] = []
 
-    def deltas(stream: EstimationStream) -> Iterator[str]:
+    def deltas() -> Iterator[str]:
         for delta in stream:
             shown.append(delta)
             yield delta
 
-    options = {**DEFAULT_OPTIONS, **(options or {})}
-    created_at = created_at or datetime.now().astimezone()
-    stream: EstimationStream | None = None
     try:
-        stream = stream_estimation(
-            text,
-            settings,
-            provider=options["provider"],
-            model=options["model"],
-            use_examples=options["use_examples"],
-            evaluate=options["evaluate"],
-            use_cache=options["use_cache"],
+        st.write_stream(deltas())
+    except (ApiError, ApiUnavailable) as e:
+        problem = transcription_problem(e, text) if isinstance(e, ApiError) else None
+        if problem is not None:  # the API rejected the text before any LLM call
+            st.warning(problem)
+            return _assistant("invalid", problem)
+        log.warning(
+            "ui_estimation_failed",
+            status_code=getattr(e, "status_code", None),
+            reason="unavailable" if isinstance(e, ApiUnavailable) else e.reason,
+            partial=bool(shown),
+            request_id=stream.request_id,
         )
-        st.write_stream(deltas(stream))
-    except LLMServiceError as e:
-        # The service has already logged the details of the call.
-        log.warning("ui_estimation_failed", error_type=type(e).__name__, partial=bool(shown))
-        message = _error_message(e)
+        message = error_message(e)
         if shown:
             message = f"{message}\n\n{PARTIAL_DISCARDED}"
         st.error(message)
         return _assistant("error", message)
     finally:
-        if stream is not None:
-            stream.close()
-    result = stream.result
-    assert result is not None  # the iteration ended normally
+        stream.close()
+    done = stream.result
+    assert done is not None  # the iteration ended normally
     return {
-        **_assistant("estimation", result.estimation),
-        "metrics": estimation_metrics(result, created_at),
+        **_assistant("estimation", done["estimation"]),
+        "metrics": metrics_from_response(done, created_at),
     }
 
 
@@ -401,9 +418,9 @@ def render_metrics(box: Any, turns: list[Turn]) -> None:
             st.caption("Evaluación: sin evaluar")
 
 
-def render_options() -> Options:
-    """The "Opciones" sidebar section: provider, model, examples and evaluation for the next
-    message.
+def render_options(config: dict[str, Any] | None, problem: str | None) -> Options:
+    """The "Opciones" sidebar section: provider, model, examples, evaluation and cache for the
+    next message, from the API's `GET /api/v1/config`.
 
     The widgets are keyed, so their values live in `st.session_state` across reruns. Changing
     one reruns the script, which (like a new message) interrupts an estimation in progress.
@@ -415,23 +432,24 @@ def render_options() -> Options:
     cache_enabled = False
     with st.sidebar:
         st.subheader("Opciones")
-        try:
-            settings = _load_settings()
-        except ValidationError as e:
-            st.warning(f"Configuración no válida (revisa `.env`): {describe_config_error(e)}")
+        if config is not None and not config["providers"]:
+            st.warning(NO_PROVIDERS)
+        elif config is None:
+            st.warning(problem)
         else:
-            providers = available_providers(settings)
-            if st.session_state.get("opt_provider") not in providers:
-                st.session_state.opt_provider = settings.llm_provider
+            providers = {entry["name"]: entry for entry in config["providers"]}
+            names = list(providers)
+            if st.session_state.get("opt_provider") not in names:
+                st.session_state.opt_provider = names[0]  # the configured provider comes first
             provider = st.selectbox(
                 "Proveedor",
-                providers,
+                names,
                 key="opt_provider",
-                help="Proveedores con API key en `.env`; por defecto, `LLM_PROVIDER`.",
+                help="Proveedores con API key en la API; por defecto, su `LLM_PROVIDER`.",
             )
             # Drawn after the provider: a model the selected provider does not offer (the
             # provider just changed) is reset to that provider's default model.
-            choices = model_choices(settings, provider)
+            choices = providers[provider]["models"]
             if st.session_state.get("opt_model") not in choices:
                 st.session_state.opt_model = choices[0]
             model = st.selectbox(
@@ -440,24 +458,19 @@ def render_options() -> Options:
                 key="opt_model",
                 help="Modelos del catálogo del proveedor elegido.",
             )
-            st.caption(f"Configurado en `.env`: {settings.llm_provider} · `{settings.llm_model}`")
-            cache_enabled = bool(settings.redis_url)
-            order = fallback_order(settings, provider)
+            st.caption(f"Configurado en la API: {config['provider']} · `{config['model']}`")
+            cache_enabled = config["cache_enabled"]
+            order = providers[provider]["fallbacks"]
             if order:
-                st.caption("Respaldo: " + " → ".join(f"{name} · {model}" for name, model in order))
+                st.caption(
+                    "Respaldo: " + " → ".join(f"{f['provider']} · {f['model']}" for f in order)
+                )
             else:
                 st.caption(
-                    "Sin respaldo: define `LLM_PROVIDERS` en `.env` (por ejemplo "
+                    "Sin respaldo: define `LLM_PROVIDERS` en el `.env` de la API (por ejemplo "
                     "`anthropic,openai`) para probar otro proveedor si este falla."
                 )
-            missing = [name for name in PROVIDERS if name not in providers]
-            if missing:
-                st.caption(
-                    "Sin API key: "
-                    + ", ".join(
-                        f"{name} (añade `{name.upper()}_API_KEY` en `.env`)" for name in missing
-                    )
-                )
+            st.caption(NO_KEY_HINT)
         use_examples = st.toggle(
             "Usar los ejemplos (CAG)",
             key="opt_use_examples",
@@ -477,8 +490,8 @@ def render_options() -> Options:
                 "Desactívala para forzar una llamada nueva, que sustituye a la guardada."
             ),
         )
-        if not cache_enabled:
-            st.caption("Caché desactivada: define `REDIS_URL` en `.env` para activarla.")
+        if config is not None and config["providers"] and not cache_enabled:
+            st.caption("Caché desactivada: define `REDIS_URL` en el `.env` de la API.")
         st.caption("Se aplican al siguiente mensaje. Cámbialas antes de enviar, no durante.")
     return {
         "provider": provider,
@@ -494,20 +507,27 @@ def _example_title(summary: str, limit: int = 60) -> str:
     return first if len(first) <= limit else first[: limit - 1].rstrip() + "…"
 
 
-def render_context(use_examples: bool = True) -> None:
-    """The static sidebar sections: the system prompt the next message will send (it follows
-    the examples option) and the CAG examples."""
+def render_context(context: dict[str, Any] | None, use_examples: bool = True) -> None:
+    """The static sidebar sections, from the API's `GET /api/v1/context`: the system prompt the
+    next message will send (it follows the examples option) and the CAG examples."""
     with st.sidebar:
-        prompt = build_system_prompt(use_examples)
         st.subheader("System prompt")
+        if context is None:
+            st.info(CONTEXT_UNAVAILABLE)
+            st.subheader("Contexto CAG")
+            st.info(CONTEXT_UNAVAILABLE)
+            return
+        prompts = context["system_prompts"]
+        prompt = prompts["with_examples"] if use_examples else prompts["without_examples"]
         variant = "con ejemplos" if use_examples else "sin ejemplos"
         with st.expander(f"Ver el prompt, {variant} ({es_number(len(prompt))} caracteres)"):
             st.code(prompt, language=None, wrap_lines=True, height=400)
 
-        st.subheader(f"Contexto CAG ({len(ESTIMATION_EXAMPLES)} ejemplos)")
+        examples = context["examples"]
+        st.subheader(f"Contexto CAG ({len(examples)} ejemplos)")
         if not use_examples:
             st.info(EXAMPLES_NOT_SENT)
-        for index, example in enumerate(ESTIMATION_EXAMPLES, start=1):
+        for index, example in enumerate(examples, start=1):
             with st.expander(f"{index}. {_example_title(example['meeting_summary'])}"):
                 st.caption(example["meeting_summary"])
                 st.markdown(example["estimation"])
@@ -551,7 +571,7 @@ def render_session(box: Any, turns: list[Turn]) -> None:
         )
 
 
-def _chat(options: Options | None = None) -> None:
+def _chat(client: EstimatorClient | None, options: Options | None = None) -> None:
     """The conversation: redraw the turns, then answer a new transcription if there is one."""
     if "turns" not in st.session_state:
         st.session_state.turns = []
@@ -569,16 +589,10 @@ def _chat(options: Options | None = None) -> None:
     with st.chat_message("user"):
         st.markdown(text)
 
-    problem = validate_transcription(text)
-    if problem is not None:
-        turn["reply"] = _assistant("invalid", problem)
-        _render_reply(turn["reply"])
-        return
-
     reply = None
     try:
         with st.chat_message("assistant"):
-            reply = stream_reply(text, options, created_at)
+            reply = stream_reply(client, text, options, created_at)
             _reply_footer(text, reply, index)
     finally:
         # Interrupted (Streamlit raises inside st.write_stream): record the note on this turn.
@@ -590,16 +604,25 @@ def main() -> None:
     st.title(TITLE)
     st.caption(DESCRIPTION)
 
-    # The metrics and session boxes come early in the sidebar but are filled last, after the
-    # stream, so they include the estimation just made. When Streamlit stops this run (a new
-    # message or a widget change), the exception skips the fill: the new run redraws everything.
-    metrics_box = st.sidebar.container()
-    options = render_options()
-    session_box = st.sidebar.container()
-    render_context(options["use_examples"])
-    _chat(options)
-    render_metrics(metrics_box, st.session_state.turns)
-    render_session(session_box, st.session_state.turns)
+    settings = _load_settings()
+    client = EstimatorClient(api_client.make_http_client(settings)) if settings else None
+    try:
+        # The metrics and session boxes come early in the sidebar but are filled last, after the
+        # stream, so they include the estimation just made. When Streamlit stops this run (a
+        # new message or a widget change), the exception skips the fill: the new run redraws
+        # everything.
+        metrics_box = st.sidebar.container()
+        config, problem = _fetch(client, "config")
+        options = render_options(config, problem)
+        session_box = st.sidebar.container()
+        context, _ = _fetch(client, "context")
+        render_context(context, options["use_examples"])
+        _chat(client, options)
+        render_metrics(metrics_box, st.session_state.turns)
+        render_session(session_box, st.session_state.turns)
+    finally:
+        if client is not None:
+            client.http.close()
 
 
 main()

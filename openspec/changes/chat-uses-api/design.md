@@ -120,7 +120,7 @@ What happens to each sidebar element:
 - `string_too_long` → the maximum with the message's length;
 - anything else → the minimum with the trimmed length.
 
-The text length is counted locally only to word the message; the limits come from `app.schemas.estimation`'s constants, which the chat keeps importing. Other 422s (model or provider) carry a string `detail` and are shown as errors ("configuración no soportada").
+The text length is counted locally only to word the message; the limits come from `app.schemas.limits`, a dependency-free module (re-exported by `app.schemas.estimation`): importing `app.schemas.estimation` itself would load the LLM service and LiteLLM into the chat process. A test imports the chat's modules in a fresh interpreter and checks that neither `app.services` nor LiteLLM is loaded. Other 422s (model or provider) carry a string `detail` and are shown as errors ("configuración no soportada").
 
 The reply kind stays `invalid` (an `st.warning`), so the metrics section treats it as before. No LLM call is made, because the API rejects the request first.
 
@@ -134,7 +134,8 @@ The reply kind stays `invalid` (an `st.warning`), so the metrics section treats 
 | 502 or a non-retryable upstream `error` event | "Error del proveedor del LLM." |
 | `reason` `incomplete` | "El modelo no devolvió una estimación completa." |
 | non-validation 422, or 501 | "Configuración no soportada." |
-| 500 or `reason` `internal` | "No se pudo generar la estimación." |
+| HTTP 500 (the API's configuration is invalid) | "La API no está bien configurada (revisa su `.env`): <detail>", the variables named, no values |
+| `reason` `internal` (an `error` event) | "No se pudo generar la estimación." |
 | `ApiUnavailable` | "La API no está disponible en <URL>. Arráncala con `uv run uvicorn app.main:app`." |
 
 The partial-text note is unchanged.

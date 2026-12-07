@@ -1,17 +1,26 @@
-"""Streamlit chat UI (spec: streamlit-chat), run offline with AppTest and fake LLM clients."""
+"""Streamlit chat UI (spec: streamlit-chat), run offline with AppTest: the chat talks to the real
+API app through Starlette's TestClient (`api_client.make_http_client` patched), and the API's
+LLM calls are faked (`_completion`), so every test runs end to end without a server or a key."""
 
+import ast
 import json
 import logging
 import re
+import subprocess
+import sys
 from datetime import datetime
 
+import httpx
 import litellm
 import pytest
 import streamlit
+from fastapi.testclient import TestClient
 from streamlit.runtime.scriptrunner_utils.exceptions import StopException
 from streamlit.testing.v1 import AppTest
 
+import api_client
 from app.context.examples import ESTIMATION_EXAMPLES
+from app.main import app as api_app
 from app.schemas.estimation import MAX_TRANSCRIPTION_CHARS
 from app.services import llm_service
 from helpers import (
@@ -46,6 +55,31 @@ def streamed(text: str, **kwargs) -> FakeAnthropicStream:
     deltas = [text[:third], text[third : 2 * third], text[2 * third :]]
     final = kwargs.pop("final", None) or anthropic_response(text)
     return FakeAnthropicStream(deltas, final, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def api(monkeypatch):
+    """The chat's HTTP client is a TestClient on the real API app; the API reads its settings
+    from the environment, as the tests arrange. Returns the responses it streamed."""
+    responses: list = []
+
+    class RecordingClient(TestClient):
+        def stream(self, *args, **kwargs):
+            context = super().stream(*args, **kwargs)
+
+            class Recorder:
+                def __enter__(self):
+                    response = context.__enter__()
+                    responses.append(response)
+                    return response
+
+                def __exit__(self, *exc):
+                    return context.__exit__(*exc)
+
+            return Recorder()
+
+    monkeypatch.setattr(api_client, "make_http_client", lambda settings: RecordingClient(api_app))
+    return responses
 
 
 @pytest.fixture
@@ -156,10 +190,11 @@ def test_answer_is_streamed_and_stored(configured, fake_anthropic, monkeypatch):
     assert fake.closed
 
 
-def test_interrupted_run_closes_the_stream(configured, fake_anthropic, monkeypatch, caplog):
-    caplog.set_level(logging.INFO)
-    fake = streamed(ESTIMATION_1)
-    fake_anthropic(fake)
+def test_interrupted_run_closes_the_response(configured, fake_anthropic, monkeypatch, api):
+    # TestClient buffers the whole response, so the API's own cancellation (provider stream
+    # closed, estimation_cancelled) is tested against a real server in test_estimate_stream.py;
+    # here the chat must close the HTTP response, which is what makes the API stop.
+    fake_anthropic(streamed(ESTIMATION_1))
 
     def interrupted_write_stream(stream, *args, **kwargs):
         next(iter(stream))  # the first delta is shown, then the user sends a new message
@@ -167,9 +202,8 @@ def test_interrupted_run_closes_the_stream(configured, fake_anthropic, monkeypat
 
     monkeypatch.setattr(streamlit, "write_stream", interrupted_write_stream)
     at = submit(run_app(), TRANSCRIPTION_1)
-    assert fake.closed
-    [cancelled] = events(caplog, "estimation_cancelled")
-    assert cancelled["output_chars"] == len(fake.deltas[0])
+    [response] = api
+    assert response.is_closed
     monkeypatch.undo()
     at.run()
     # The transcription is not left unanswered: a note explains the interruption.
@@ -217,11 +251,12 @@ def test_too_long_is_rejected_without_llm_call(configured, fake_anthropic):
 
 
 def test_missing_key_is_reported_without_llm_call(fake_anthropic):
+    # The key is missing on the API side (the chat never reads keys): its 500 is explained.
     client = fake_anthropic()
     at = submit(run_app(), TRANSCRIPTION_1)
     assert not client.calls
     (error,) = at.chat_message[1].error
-    assert "Configuración no válida" in error.value and "ANTHROPIC_API_KEY" in error.value
+    assert "no está bien configurada" in error.value and "ANTHROPIC_API_KEY" in error.value
 
 
 @pytest.mark.parametrize(
@@ -294,7 +329,8 @@ def test_errors_expose_neither_key_nor_transcription(configured, fake_anthropic,
     assert FAKE_ANTHROPIC_KEY not in errors and TRANSCRIPTION_1 not in errors
     assert FAKE_ANTHROPIC_KEY not in caplog.text and TRANSCRIPTION_1 not in caplog.text
     (failed,) = events(caplog, "ui_estimation_failed")
-    assert failed["error_type"] == "LLMUpstreamError"
+    assert failed["status_code"] == 503 and failed["partial"] is False
+    assert failed["request_id"]  # the X-Request-ID the chat sent
 
 
 def test_invalid_configuration_does_not_show_values(monkeypatch, fake_anthropic):
@@ -302,14 +338,100 @@ def test_invalid_configuration_does_not_show_values(monkeypatch, fake_anthropic)
     monkeypatch.setenv("LLM_PROVIDER", "SECRET-VALUE")
     at = submit(run_app(), TRANSCRIPTION_1)
     text = page_text(at)
-    assert "Configuración no válida" in text
+    assert "no está bien configurada" in text
     assert "SECRET-VALUE" not in text and FAKE_ANTHROPIC_KEY not in text
 
 
 def test_source_contains_no_key():
-    source = APP_FILE.read_text()
-    assert "sk-ant-" not in source and "sk-proj-" not in source
-    assert "api_key=" not in source.replace(" ", "")
+    for path in (APP_FILE, REPO_ROOT / "api_client.py"):
+        source = path.read_text()
+        assert "sk-ant-" not in source and "sk-proj-" not in source, path
+        assert "api_key" not in source.lower().replace(" ", ""), path  # no key read or held
+
+
+# --------------------------------------------------------------------------- decoupling
+
+
+def test_chat_imports_only_the_client_and_pure_modules():
+    tree = ast.parse(APP_FILE.read_text())
+    imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    imported |= {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+    app_modules = {name for name in imported if name.startswith("app")}
+    assert app_modules == {"app.logging_config", "app.report", "app.schemas.limits"}
+    assert "EstimationRequest" not in APP_FILE.read_text()  # the API validates
+
+
+def test_chat_imports_do_not_load_the_service():
+    # A fresh interpreter: the test process itself has the service loaded already.
+    code = (
+        "import sys, api_client, app.logging_config, app.report, app.schemas.limits\n"
+        "loaded = [m for m in ('app.services.llm_service', 'app.config', 'app.model_catalog',"
+        " 'litellm') if m in sys.modules]\n"
+        "assert not loaded, loaded\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+
+
+# --------------------------------------------------------------------------- API unavailable
+
+
+@pytest.fixture
+def api_down(monkeypatch):
+    """Nothing listens at the base URL: every request fails to connect."""
+
+    def refuse(request):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(
+        api_client,
+        "make_http_client",
+        lambda settings: httpx.Client(
+            base_url=settings.estimator_api_base_url, transport=httpx.MockTransport(refuse)
+        ),
+    )
+
+
+def test_page_renders_with_the_api_down(api_down):
+    at = run_app()
+    assert at.title[0].value == "Estimador de software (CAG)" and len(at.chat_input) == 1
+    (warning,) = at.sidebar.warning
+    assert "http://localhost:8000" in warning.value and "uv run uvicorn" in warning.value
+    assert {t.label for t in at.sidebar.toggle} == {
+        "Usar los ejemplos (CAG)",
+        "Evaluar la estimación",
+        "Usar caché",
+    }
+    assert [i.value for i in at.sidebar.info].count("No se ha podido cargar desde la API.") == 2
+
+
+def test_message_while_the_api_is_down(api_down, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setenv("ESTIMATOR_API_BASE_URL", "http://api.test:9000")
+    at = submit(run_app(), TRANSCRIPTION_1)
+    (error,) = at.chat_message[1].error
+    assert "no está disponible" in error.value and "http://api.test:9000" in error.value
+    (failed,) = events(caplog, "ui_estimation_failed")
+    assert failed["status_code"] is None and failed["reason"] == "unavailable"
+    at = submit(at, TRANSCRIPTION_2)  # the chat stays usable
+    assert [m.name for m in at.chat_message] == ["user", "assistant", "user", "assistant"]
+
+
+def test_invalid_base_url(monkeypatch):
+    monkeypatch.setenv("ESTIMATOR_API_BASE_URL", "localhost:8000/v1")
+    at = submit(run_app(), TRANSCRIPTION_1)
+    assert "`ESTIMATOR_API_BASE_URL` no es válida" in at.sidebar.warning[0].value
+    (error,) = at.chat_message[1].error
+    assert "ESTIMATOR_API_BASE_URL" in error.value
+
+
+def test_api_keys_in_env_never_reach_the_chat(configured, fake_anthropic, monkeypatch):
+    fake_anthropic(streamed(ESTIMATION_1))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    assert FAKE_ANTHROPIC_KEY not in page_text(at)
+    assert FAKE_ANTHROPIC_KEY not in repr(api_client.ChatSettings().model_dump())
 
 
 # --------------------------------------------------------------------------- sidebar
@@ -412,8 +534,9 @@ def test_sidebar_with_invalid_configuration(monkeypatch):
     at = run_app()
     (warning,) = at.sidebar.warning
     assert "OPENAI_API_KEY" in warning.value
-    assert at.sidebar.code[0].value == llm_service.build_system_prompt()
-    assert len(at.sidebar.expander) == len(ESTIMATION_EXAMPLES) + 1
+    # A misconfigured API answers 500 on every route: the context says it could not be loaded.
+    assert not at.sidebar.code
+    assert [i.value for i in at.sidebar.info].count("No se ha podido cargar desde la API.") == 2
     assert FAKE_ANTHROPIC_KEY not in sidebar_text(at)
 
 
@@ -484,8 +607,9 @@ def test_option_defaults(configured):
         "Evaluar la estimación": True,
         "Usar caché": True,
     }
-    # The provider without a key is named with the variable to set.
-    assert "openai (añade `OPENAI_API_KEY` en `.env`)" in sidebar_text(at)
+    # /config never names key variables: a neutral hint instead.
+    assert "Solo aparecen los proveedores con API key configurada en la API." in sidebar_text(at)
+    assert "OPENAI_API_KEY" not in sidebar_text(at)
 
 
 def test_only_the_configured_providers_models(monkeypatch):
@@ -494,7 +618,7 @@ def test_only_the_configured_providers_models(monkeypatch):
     at = run_app()
     assert provider_select(at).options == ["openai"]
     assert model_select(at).options == ["gpt-4o-mini", "gpt-6-luna"]
-    assert "ANTHROPIC_API_KEY" in sidebar_text(at)
+    assert "ANTHROPIC_API_KEY" not in sidebar_text(at)
     assert FAKE_OPENAI_KEY not in sidebar_text(at)
 
 

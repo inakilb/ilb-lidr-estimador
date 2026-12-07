@@ -7,8 +7,8 @@
 #
 # - test: locked install, ruff lint and format check, requirements.txt in sync with uv.lock,
 #   offline test suite, a smoke test of the real app started with uvicorn (every API route,
-#   no LLM calls), and a smoke test of the Streamlit chat UI (streamlit run, dummy keys,
-#   no LLM calls, no cost).
+#   no LLM calls), and a smoke test of the Streamlit chat UI (streamlit run against that
+#   running API, no keys in the chat, no LLM calls, no cost).
 # - docker: builds the image, runs the container with dummy keys, waits until Docker
 #   reports it healthy and checks /health and /docs (no LLM calls, no secrets).
 # - live: optional, manual only (Actions > CI > Run workflow > live). Sends one real
@@ -117,10 +117,11 @@ jobs:
           echo "GET /api/v1/context -> $code"
           test "$code" = 200
 
-      - name: Start the chat UI (streamlit run, dummy keys)
+      # The chat is a client of the API started above (still running): it gets the API's URL
+      # and no API key, which only the API process holds.
+      - name: Start the chat UI (streamlit run, against the running API)
         env:
-          LLM_PROVIDER: anthropic
-          ANTHROPIC_API_KEY: ci-dummy-key
+          ESTIMATOR_API_BASE_URL: http://localhost:8000
           LOG_LEVEL: INFO
         run: |
           uv run streamlit run streamlit_app.py --server.port 8501 --server.headless true \

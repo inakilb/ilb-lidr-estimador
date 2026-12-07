@@ -967,6 +967,7 @@ dev = [
     { name = "ruff" },
 ]
 ui = [
+    { name = "httpx" },
     { name = "markdown" },
     { name = "streamlit" },
 ]
@@ -992,6 +993,7 @@ dev = [
     { name = "ruff", specifier = ">=0.17.6" },
 ]
 ui = [
+    { name = "httpx", specifier = ">=0.29.0" },
     { name = "markdown", specifier = ">=3.11.4" },
     { name = "streamlit", specifier = ">=1.67.0" },
 ]

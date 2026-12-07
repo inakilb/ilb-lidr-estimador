@@ -27,6 +27,7 @@ dev = [
     "ruff>=0.17.6",
 ]
 ui = [
+    "httpx>=0.29.0",
     "markdown>=3.11.4",
     "streamlit>=1.67.0",
 ]
@@ -49,6 +50,9 @@ pythonpath = ["."]
 filterwarnings = [
     # LiteLLM's own TypedDicts use `ReadOnly`, which pydantic warns about; not our code.
     "ignore:Items? .* (is|are) using the `ReadOnly` qualifier:UserWarning",
+    # The chat's API client sets per-request timeouts (150 s stream, 10 s GETs); the tests run
+    # it over Starlette's TestClient, which ignores them and warns.
+    "ignore:You should not use the 'timeout' argument with the TestClient",
 ]
 
 [tool.ruff]
