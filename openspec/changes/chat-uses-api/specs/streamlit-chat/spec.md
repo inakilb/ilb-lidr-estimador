@@ -1,0 +1,361 @@
+# Spec
+
+## ADDED Requirements
+
+### Requirement: API client
+
+`api_client.py`, at the repository root, SHALL hold the chat's HTTP client and its settings.
+
+**Settings.** `ChatSettings` (pydantic-settings) SHALL read, from `.env` or the environment:
+
+- `ESTIMATOR_API_BASE_URL`: an `http(s)://host[:port]` URL, default `http://localhost:8000`;
+- `APP_ENV`;
+- `LOG_LEVEL`.
+
+Every other variable SHALL be ignored, so the chat process never holds an API key.
+
+**Client.** `EstimatorClient` SHALL wrap an `httpx.Client` given to it, which tests replace with `TestClient(app)`. It SHALL offer:
+
+- `config()`: `GET /api/v1/config`;
+- `context()`: `GET /api/v1/context`;
+- `stream_estimation(transcription, options)`: `POST /api/v1/estimate/stream` with the transcription and the options (`provider`, `model`, `use_examples`, `evaluate`, `use_cache`), yielding the text of each `token` event and then exposing the `done` payload as the result.
+
+Behaviour of `stream_estimation()`:
+
+- it SHALL send a new `X-Request-ID` (UUID4) per estimation;
+- it SHALL ignore SSE comment lines;
+- a non-200 response SHALL raise `ApiError` with the status code, the `detail` (a string, or the validation error list of a 422) and `retryable`, true for 503;
+- an `error` event SHALL raise `ApiError` with the event's fields;
+- a connection failure or a timeout SHALL raise `ApiUnavailable` naming the base URL;
+- closing the stream before it ends SHALL close the HTTP response.
+
+**Timeouts.** 5 s to connect. For reads: 150 s on the stream, above the API's worst case before the first token (retries plus fallback), and 10 s on the GET routes.
+
+#### Scenario: Stream parsed
+
+- **WHEN** the API answers with three `token` events and a `done` event
+- **THEN** iterating the stream yields the three texts in order, and its result is the `done` payload
+
+#### Scenario: HTTP error before the stream
+
+- **WHEN** the API answers 503 with a `detail`
+- **THEN** `ApiError` is raised with status 503, that detail and `retryable` true, before any text is yielded
+
+#### Scenario: Error event
+
+- **WHEN** the API sends two `token` events and then an `error` event with `reason` `incomplete`
+- **THEN** the two texts are yielded and then `ApiError` is raised with the event's status code, detail and reason
+
+#### Scenario: API not running
+
+- **WHEN** nothing listens at `ESTIMATOR_API_BASE_URL`
+- **THEN** `ApiUnavailable` is raised, naming the URL
+
+#### Scenario: No keys in the chat's settings
+
+- **WHEN** `.env` holds `ANTHROPIC_API_KEY` and `ESTIMATOR_API_BASE_URL`
+- **THEN** `ChatSettings` exposes the base URL and has no field holding the key
+
+### Requirement: API unavailable
+
+When the API cannot be reached, the page SHALL still render: the title, the chat input and the sidebar. In that case:
+
+- the options section SHALL show a warning naming `ESTIMATOR_API_BASE_URL`'s value and how to start the API (`uv run uvicorn app.main:app`), in place of the provider and model selectors;
+- the system prompt and example sections SHALL say that they could not be loaded;
+- a transcription sent while the API is down SHALL get an error reply with the same explanation, and the chat SHALL remain usable.
+
+When the API answers but is misconfigured (500), the options section SHALL show its `detail`, which names the variables at fault and never a value.
+
+#### Scenario: API down on load
+
+- **WHEN** the app is loaded and nothing listens at the base URL
+- **THEN** the page renders without an exception, and the sidebar shows the warning with the URL
+
+#### Scenario: Message while the API is down
+
+- **WHEN** a transcription is sent and the API cannot be reached
+- **THEN** the assistant reply is an error saying the API is not available at the URL, and the next message can be sent
+
+#### Scenario: API misconfigured
+
+- **WHEN** the API's settings are invalid (the configured provider's key is missing)
+- **THEN** the options section shows a warning naming `ANTHROPIC_API_KEY`, and no key value appears
+
+## MODIFIED Requirements
+
+### Requirement: Chat application entry point
+
+The repository root SHALL contain `streamlit_app.py`, a Streamlit application started with `streamlit run streamlit_app.py` (or `uv run streamlit run streamlit_app.py`) from the repository root, with the API running (`uv run uvicorn app.main:app`). It SHALL show a page title and a short description of what to paste, and a chat interface built with `st.chat_message` and `st.chat_input`. `streamlit_app.py` SHALL NOT import `app.services`, `app.config` or `app.model_catalog`. It reaches the service only through the API, with `api_client`.
+
+#### Scenario: App opens a chat
+
+- **WHEN** the API is running and `uv run streamlit run streamlit_app.py` is started from the repository root
+- **THEN** the browser page shows the title, the description and an empty chat with an input box
+
+#### Scenario: App loads without the API
+
+- **WHEN** the app is loaded and the API is not running
+- **THEN** the page still renders without an exception
+
+#### Scenario: No service imports
+
+- **WHEN** `streamlit_app.py` is read
+- **THEN** it imports nothing from `app.services`, `app.config` or `app.model_catalog`
+
+### Requirement: One transcription, one estimation
+
+Each message the user submits SHALL be treated as one meeting transcription and SHALL produce exactly one estimation request.
+
+**Request.** The app SHALL send `POST /api/v1/estimate/stream` with that text only and with the options selected in the sidebar when the message is sent (`provider`, `model`, `use_examples`, `evaluate`, `use_cache`). The request is therefore the same one `POST /api/v1/estimate` would make with those options: the system prompt is the API's `build_system_prompt(use_examples)`. Earlier messages of the conversation SHALL NOT be sent.
+
+**Display.** The `token` texts SHALL be streamed into an assistant message with `st.write_stream`, so the text appears as the model writes it. When the `done` event arrives, its `estimation` SHALL be stored in the conversation and rendered as Markdown on later reruns.
+
+**Interruption.** The app SHALL close the HTTP response when the script run ends for any reason, including Streamlit interrupting it because the user sent a new message or changed a widget. The API then stops the estimation and logs it as cancelled.
+
+#### Scenario: Transcription estimated
+
+- **WHEN** the user submits a valid transcription with the default options
+- **THEN** the app shows it as a user message, makes one request to the stream endpoint whose LLM call has the system prompt `build_system_prompt()` and only that transcription as the user message, with the configured provider and model, and shows the returned estimation as an assistant message
+
+#### Scenario: Options applied
+
+- **WHEN** the user selects another catalog model of the provider, turns off the examples and the evaluation, and submits a transcription
+- **THEN** the request carries that model, `use_examples` false and `evaluate` false, the LLM call uses that model and the system prompt `build_system_prompt(use_examples=False)`, and the stored result has no evaluation
+
+#### Scenario: Other provider applied
+
+- **WHEN** both API keys are set on the API, the user selects `openai` and submits a transcription
+- **THEN** the LLM call goes to OpenAI with `gpt-4o-mini`, and the stored metrics have `provider` `openai`
+
+#### Scenario: Answer streamed
+
+- **WHEN** the API sends the estimation in several `token` events
+- **THEN** the assistant message is written with `st.write_stream` from those texts, and after the rerun that follows the conversation shows the complete estimation
+
+#### Scenario: Interrupted by a new message
+
+- **WHEN** the script run is interrupted while the answer is streaming
+- **THEN** the HTTP response is closed before the run ends, and the conversation stores a note in place of the reply, saying that the estimation was interrupted
+
+#### Scenario: New run drawn before the old one stops
+
+- **WHEN** a new run draws the conversation while an earlier turn still has no reply (the stopped run, in its own thread, has not recorded anything yet)
+- **THEN** that earlier turn is shown with the interruption note, in its place in the conversation, followed by the new transcription
+
+#### Scenario: Second transcription is independent
+
+- **WHEN** the user submits a second transcription after a first estimation
+- **THEN** the LLM call for it contains neither the first transcription nor the first estimation
+
+### Requirement: Input validated before any LLM call
+
+The API SHALL validate each message: at least 50 characters after trimming surrounding whitespace and at most 50,000. The chat SHALL NOT validate the text itself. It sends every message and turns the API's 422 for `transcription` into an assistant warning that explains the limit, with the message's length.
+
+An invalid message SHALL NOT cause any LLM call, and it is not an error: the reply is a warning, as before.
+
+#### Scenario: Too short
+
+- **WHEN** the user submits a message shorter than 50 characters after trimming
+- **THEN** the API answers 422, the assistant reply says the transcription must be at least 50 characters, and no LLM call is made
+
+#### Scenario: Too long
+
+- **WHEN** the user submits a message longer than 50,000 characters
+- **THEN** the API answers 422, the assistant reply states the maximum length, and no LLM call is made
+
+#### Scenario: No local check
+
+- **WHEN** `streamlit_app.py` is read
+- **THEN** it does not validate the transcription with `EstimationRequest`
+
+### Requirement: Configuration from the environment
+
+The app SHALL read its configuration with `api_client.ChatSettings`, from `.env` or the environment:
+
+- `ESTIMATOR_API_BASE_URL`;
+- `APP_ENV` and `LOG_LEVEL`, used to configure logging once per process.
+
+The app SHALL NOT read, hold or contain any API key: the keys stay in the API process. An invalid `ESTIMATOR_API_BASE_URL` SHALL be shown as a warning naming the variable, and the page SHALL still render.
+
+#### Scenario: Default base URL
+
+- **WHEN** `ESTIMATOR_API_BASE_URL` is not set
+- **THEN** the app calls the API at `http://localhost:8000`
+
+#### Scenario: No key in the source
+
+- **WHEN** `streamlit_app.py` and `api_client.py` are read
+- **THEN** they contain no API key value and no API key variable is read
+
+### Requirement: Errors shown without leaking details
+
+When an estimation fails, the app SHALL show an `st.error` message in the assistant reply, with a short Spanish explanation and the API's `detail`, and the chat SHALL remain usable. This covers:
+
+- an HTTP error before the stream;
+- an `error` event partway through it;
+- the API being unreachable or timing out.
+
+The explanation SHALL follow the failure:
+
+| Failure | Explanation |
+| ------- | ----------- |
+| retryable (503, or an `error` event with `retryable` true) | the provider is not available now; try again |
+| 502 or a non-retryable upstream `error` event | provider error |
+| `reason` `incomplete` | no complete estimation was produced |
+| 422 (other than validation) or 501 | unsupported configuration |
+| 500 or `reason` `internal` | the estimation could not be generated |
+| unreachable or timed out | the API is not available at `ESTIMATOR_API_BASE_URL`, with how to start it |
+
+When the error comes after part of the text was shown, the message SHALL say that the partial text was discarded, and only the error SHALL be stored in the conversation.
+
+The app SHALL NOT show a traceback, and SHALL NOT show or log the transcription text. Each failure SHALL be logged once as `ui_estimation_failed`, with `status_code` (null when unreachable), `reason`, `partial` and the request's `request_id`.
+
+#### Scenario: Upstream error
+
+- **WHEN** the API answers 503 before the stream
+- **THEN** the assistant reply is an error message that says to try again, no traceback is shown, and the next transcription can be submitted
+
+#### Scenario: Error partway through the stream
+
+- **WHEN** the stream ends with an `error` event after some text has been shown
+- **THEN** the assistant reply shows an error saying that the partial estimation was discarded, and after a rerun only the error remains in that reply
+
+#### Scenario: Incomplete estimation
+
+- **WHEN** the model returns a truncated answer and the API sends an `error` event with `reason` `incomplete`
+- **THEN** the assistant reply is an error message explaining that no complete estimation was produced
+
+#### Scenario: Secrets not exposed
+
+- **WHEN** any error is shown
+- **THEN** neither an API key nor the transcription text appears in the page or in the chat's log
+
+### Requirement: CAG context sidebar
+
+The app SHALL show a sidebar (`st.sidebar`) on every run, with these read-only sections below the metrics and options sections, filled from `GET /api/v1/context`:
+
+- **System prompt**: the text of `system_prompts.with_examples` or `system_prompts.without_examples`, following the `use_examples` option currently selected, which is the prompt the next message will send. It is shown in a read-only code block, with its length in characters.
+- **CAG context**: every entry of `examples`, in order, each in its own expander showing its `meeting_summary` and its `estimation` (rendered as Markdown), with the number of examples in the section heading. When `use_examples` is off, the section SHALL say that the examples are not sent with the current options.
+
+The configured provider and model are shown in the options section. The sidebar SHALL NOT make any LLM call, and SHALL NOT show any API key. When the context cannot be loaded, both sections SHALL say so.
+
+#### Scenario: Sidebar on first load
+
+- **WHEN** the app is loaded with the API running and no conversation
+- **THEN** the sidebar shows the configured provider and model in the options section, a code block whose text equals the API's `build_system_prompt()`, and one expander per `ESTIMATION_EXAMPLES` entry
+
+#### Scenario: Prompt without examples
+
+- **WHEN** the user turns off the examples option
+- **THEN** the code block's text equals `build_system_prompt(use_examples=False)`, and the CAG context section says the examples are not sent
+
+#### Scenario: Examples shown in full
+
+- **WHEN** the expander of an example is opened
+- **THEN** it shows that example's `meeting_summary` and its `estimation`
+
+#### Scenario: Context unavailable
+
+- **WHEN** the app is loaded and the API cannot be reached
+- **THEN** the system prompt and CAG context sections say they could not be loaded, and the page renders
+
+### Requirement: Last estimation metrics
+
+When a turn produces an estimation, its stored reply SHALL include a summary built from the `done` event's `EstimationResponse`:
+
+- `provider`, `model`;
+- the four token counts of `usage`: `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`;
+- `estimated_cost_usd`;
+- `llm_duration_ms` and `first_token_ms`;
+- `use_examples`;
+- `evaluate` (whether `validation` is not null);
+- `created_at` (the local date and time the message was sent, ISO 8601 with offset);
+- when evaluated, `score` and the names of the failed checks (the `validation.checks` entries that are false, in order).
+
+The summary SHALL keep the same keys as before, so the reports and the sidebar read it unchanged. It SHALL NOT include the transcription, the estimation text or any key.
+
+The first sidebar section SHALL show the metrics of the latest turn that produced an estimation:
+
+- provider and model;
+- the options it was made with (with or without examples, evaluated or not);
+- input tokens, as the total sent (uncached + cache read + cache write), with the parts;
+- output tokens;
+- response time (`llm_duration_ms`) and time to first token, both in seconds;
+- cost in USD;
+- evaluation score and the failed checks, when evaluated.
+
+Numbers SHALL use the Spanish format (thousands with a dot, decimals with a comma). The section SHALL be drawn at the end of the run, so it shows the estimation just streamed.
+
+When no turn has produced an estimation, the section SHALL say that no estimation has been made yet. When the latest turn did not produce an estimation (error, invalid input or interruption), it SHALL say so, and keep showing the metrics of the last estimation.
+
+#### Scenario: Metrics after an estimation
+
+- **WHEN** an estimation finishes with 111 uncached, 6,736 cache-read and 0 cache-write input tokens, 850 output tokens, a cost of 0.0129 USD and a response time of 8,776 ms
+- **THEN** the metrics section shows the model, the options, 6.847 input tokens with the parts, 850 output tokens, 8,8 s, the cost and the score, in the same run that streamed it
+
+#### Scenario: Not evaluated
+
+- **WHEN** an estimation is made with the evaluation off
+- **THEN** its summary has `evaluate` false and no score, and the metrics section says it was not evaluated
+
+#### Scenario: Latest estimation wins
+
+- **WHEN** two transcriptions are estimated one after the other
+- **THEN** the metrics are those of the second estimation
+
+#### Scenario: No estimation yet
+
+- **WHEN** the app is loaded with no conversation
+- **THEN** the metrics section says that no estimation has been made yet
+
+#### Scenario: Latest turn failed
+
+- **WHEN** an estimation succeeds and the next transcription fails with an upstream error
+- **THEN** the metrics section says the last call did not produce an estimation and still shows the metrics of the first one
+
+#### Scenario: Nothing secret in the summary
+
+- **WHEN** a successful turn's stored reply is inspected
+- **THEN** its metrics summary contains neither the transcription, nor the estimation text, nor an API key
+
+### Requirement: Estimation options
+
+The sidebar SHALL have an "Opciones" section, right below the metrics section, with the five request options the API accepts. Its data comes from `GET /api/v1/config`:
+
+- **Provider**: a selector listing `providers` (the providers with an API key on the API), the configured provider first and selected by default. A caption SHALL say that only providers with a key configured on the API are listed. The chat does not name key variables, since `/config` never returns them.
+- **Model**: a selector listing the selected provider's `models`, its default model first, selected by default. It SHALL reset to that default when the selected provider changes.
+- **Use examples** (`use_examples`): a toggle, on by default.
+- **Evaluate** (`evaluate`): a toggle, on by default.
+- **Use cache** (`use_cache`): a toggle, on by default. When `cache_enabled` is false, it SHALL be shown disabled with a caption saying how to turn the cache on (`REDIS_URL` on the API).
+
+A caption SHALL show the configured provider and model (`provider`, `model`). The selected values SHALL be kept in `st.session_state` across reruns. When `/config` cannot be loaded (API unreachable or misconfigured), the section SHALL show the warning in place of the provider and model selectors, and the toggles SHALL still be shown.
+
+#### Scenario: Defaults
+
+- **WHEN** the API runs with `LLM_PROVIDER=anthropic`, only `ANTHROPIC_API_KEY` set and no `LLM_MODEL`
+- **THEN** the provider selector offers only `anthropic`, the model selector offers `claude-haiku-4-5` and `claude-haiku-5-5` with `claude-haiku-4-5` selected, and the toggles are on
+
+#### Scenario: Both providers available
+
+- **WHEN** the API runs with `LLM_PROVIDER=anthropic` and both API keys set
+- **THEN** the provider selector offers `anthropic` then `openai`, with `anthropic` selected
+
+#### Scenario: Provider changed
+
+- **WHEN** both API keys are set and the user selects `openai` after having selected `claude-haiku-5-5`
+- **THEN** the model selector offers only the OpenAI catalog models, with `gpt-4o-mini` selected
+
+#### Scenario: Cache switch without a cache
+
+- **WHEN** the API runs with `REDIS_URL` empty
+- **THEN** the "Usar caché" toggle is disabled and a caption says to set `REDIS_URL` to turn the cache on
+
+#### Scenario: Cache bypassed from the chat
+
+- **WHEN** the cache is available, a transcription has been estimated, the user turns "Usar caché" off and sends it again
+- **THEN** the LLM is called, the reply's status is `bypass`, and the next identical message with the toggle on is a hit with the new estimation
+
+#### Scenario: Options unavailable
+
+- **WHEN** the app is loaded and `/config` cannot be loaded
+- **THEN** the options section shows the warning, no key value appears, and the toggles are shown
