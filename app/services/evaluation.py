@@ -14,7 +14,8 @@ A text that is not an estimation (e.g. the "No puedo estimar esto…" answer) ge
 
 import math
 import re
-from dataclasses import dataclass, field
+
+from app.schemas.results import EstimationEvaluation
 
 RATE_EUR_PER_HOUR = 62.5
 CONTINGENCY_RATE = 0.15
@@ -63,20 +64,6 @@ _VAT_RE = re.compile(
     r"(excluy\w*|sin|no incluid\w*)[^.\n]{0,40}\bIVA\b|\bIVA\b[^.\n]{0,20}no incluid", re.IGNORECASE
 )
 _ENGLISH_THOUSANDS_RE = re.compile(r"\b\d{1,3}(?:,\d{3})+\b")
-
-
-@dataclass(frozen=True)
-class EstimationEvaluation:
-    """Result of evaluating an estimation's structure and arithmetic."""
-
-    is_estimation: bool
-    score: float | None
-    checks: dict[str, bool | None] = field(default_factory=dict)
-    issues: tuple[str, ...] = ()
-
-    @property
-    def failed(self) -> list[str]:
-        return [name for name, ok in self.checks.items() if ok is False]
 
 
 def _amount(raw: str) -> int:

@@ -15,6 +15,8 @@ from pydantic import SecretStr
 
 import app.services.llm_service as svc
 from app.context.examples import ESTIMATION_EXAMPLES
+from app.schemas.providers import ProviderInfo
+from app.schemas.results import FailedAttempt
 from helpers import (
     FAKE_ANTHROPIC_KEY,
     FAKE_GEMINI_KEY,
@@ -240,7 +242,7 @@ def test_openai_incomplete_estimation(fake_openai, response):
 
 def test_registry_has_the_three_providers():
     assert set(svc.PROVIDERS) == {"anthropic", "openai", "gemini"}
-    assert svc.PROVIDERS["gemini"] == svc.ProviderInfo(prefix="gemini", key_field="gemini_api_key")
+    assert svc.PROVIDERS["gemini"] == ProviderInfo(prefix="gemini", key_field="gemini_api_key")
 
 
 def test_unregistered_provider_raises_without_calls(fake_anthropic):
@@ -938,7 +940,7 @@ def test_eligible_failures_fall_back(fake_anthropic, fake_openai, make_error, re
         "claude-haiku-4-5",
     )
     assert fallback.reason == reason
-    assert fallback.attempts == (svc.FailedAttempt("anthropic", "claude-haiku-4-5", reason),)
+    assert fallback.attempts == (FailedAttempt("anthropic", "claude-haiku-4-5", reason),)
 
 
 @pytest.mark.parametrize(

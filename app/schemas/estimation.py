@@ -11,8 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.config import LLMProvider
 from app.schemas.limits import MAX_TRANSCRIPTION_CHARS, MIN_TRANSCRIPTION_CHARS
-from app.services.evaluation import EstimationEvaluation
-from app.services.llm_service import EstimationResult
+from app.schemas.results import EstimationEvaluation, EstimationResult
 
 EXAMPLE_TRANSCRIPTION = (
     "En la reunión con el equipo de marketing, el cliente explicó que necesita una landing "

@@ -10,10 +10,12 @@ The system prompt carries the estimator role, the estimation rules and every ent
 
 Two entry points, with the same arguments, request and result: `generate_estimation()` (one
 response, used by the API) and `stream_estimation()` (text deltas, then the result; used by
-the Streamlit chat). Every call goes through LiteLLM (`litellm.completion`, behind the
-`_completion` seam), with the model named `<provider>/<model>` and the provider's API key
-passed per call. Providers are registered in `PROVIDERS` (name -> `ProviderInfo`: LiteLLM
-prefix and the settings field with the API key):
+the Streamlit chat). The result is an `EstimationResult`; it and the other data classes the
+service uses are defined in `app.schemas.results` and `app.schemas.providers`, not here.
+Every call goes through LiteLLM (`litellm.completion`, behind the `_completion` seam), with
+the model named `<provider>/<model>` and the provider's API key passed per call. Providers are
+registered in `PROVIDERS` (name -> `ProviderInfo`: LiteLLM prefix and the settings field with
+the API key):
 
 - anthropic: `claude-haiku-4-5` by default, `claude-haiku-5-5` supported.
 - openai: `gpt-4o-mini` by default (Chat Completions, automatic prompt caching),
@@ -58,8 +60,10 @@ from app import model_catalog
 from app.config import Settings, get_settings
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.logging_config import get_logger
+from app.schemas.providers import CallInfo, ProviderInfo
+from app.schemas.results import CachedCall, EstimationResult, FailedAttempt, FallbackInfo
 from app.services.cache import CacheUnavailable, ResponseCache, cache_key, get_cache, key_prefix
-from app.services.evaluation import EstimationEvaluation, evaluate_estimation
+from app.services.evaluation import evaluate_estimation
 
 log = get_logger(__name__)
 
@@ -190,76 +194,7 @@ class IncompleteEstimationError(LLMServiceError):
     """The model returned no usable estimation (truncated, refused or empty)."""
 
 
-# --------------------------------------------------------------------------- result
-
-
-@dataclass(frozen=True)
-class EstimationResult:
-    """A generated estimation plus the metadata of the call that produced it."""
-
-    estimation: str
-    model: str
-    provider: str
-    input_tokens: int
-    output_tokens: int
-    cache_read_input_tokens: int
-    cache_creation_input_tokens: int
-    estimated_cost_usd: float | None
-    # Whether the system prompt included the CAG examples (request option `use_examples`).
-    use_examples: bool = True
-    # Automatic evaluation of the estimation text (app.services.evaluation); None when the
-    # request skipped it (request option `evaluate`).
-    evaluation: EstimationEvaluation | None = None
-    # Duration of the provider call (for a stream, until its last event), monotonic clock.
-    llm_duration_ms: float | None = None
-    # Streamed calls only: time from the start of the call to the first text delta.
-    first_token_ms: float | None = None
-    # Response cache (app.services.cache): hit, miss, bypass, disabled or unavailable. On a
-    # hit, usage and cost are 0, llm_duration_ms is None, and `cache_saved` holds the original
-    # call's figures.
-    cache_status: str = "disabled"
-    cache_saved: "CachedCall | None" = None
-    # When a fallback provider answered (provider-fallback): what was requested and what
-    # failed. `provider` and `model` are then the ones that answered.
-    fallback: "FallbackInfo | None" = None
-
-
-@dataclass(frozen=True)
-class FailedAttempt:
-    """One attempt that failed with an LLMUpstreamError, before another provider answered."""
-
-    provider: str
-    model: str
-    reason: str
-
-
-@dataclass(frozen=True)
-class FallbackInfo:
-    """Why a result came from a fallback provider: the requested target, the reason it failed
-    (`attempts[0].reason`) and every failed attempt, in order."""
-
-    requested_provider: str
-    requested_model: str
-    reason: str
-    attempts: tuple[FailedAttempt, ...]
-
-    @property
-    def requested(self) -> str:
-        return f"{self.requested_provider}/{self.requested_model}"
-
-
-@dataclass(frozen=True)
-class CachedCall:
-    """The call a cache hit saved: its usage, cost and timing, and when it was stored."""
-
-    input_tokens: int
-    output_tokens: int
-    cache_read_input_tokens: int
-    cache_creation_input_tokens: int
-    estimated_cost_usd: float | None
-    llm_duration_ms: float | None
-    first_token_ms: float | None
-    cached_at: str
+# --------------------------------------------------------------------------- cost
 
 
 def estimate_cost_usd(
@@ -281,21 +216,6 @@ def estimate_cost_usd(
         + cache_read_input_tokens * prices.cache_read
     ) / 1_000_000
     return round(cost, 6)
-
-
-@dataclass(frozen=True)
-class CallInfo:
-    """Metadata of one provider call, logged with its outcome (never the prompt or the text)."""
-
-    provider: str
-    model: str
-    model_snapshot: str | None
-    provider_request_id: str | None
-    stop_reason: str | None
-    transcription_chars: int
-    llm_duration_ms: float
-    streamed: bool = False
-    first_token_ms: float | None = None
 
 
 def _elapsed_ms(start: float) -> float:
@@ -421,14 +341,6 @@ def build_user_message(transcription: str) -> str:
 
 
 # --------------------------------------------------------------------------- providers
-
-
-@dataclass(frozen=True)
-class ProviderInfo:
-    """What a LiteLLM call needs for one provider: its model prefix and API key setting."""
-
-    prefix: str  # LiteLLM model prefix: "<prefix>/<model>"
-    key_field: str  # Settings field holding the provider's API key
 
 
 # Provider name (LLM_PROVIDER) -> its registration. All go through the same LiteLLM call path.

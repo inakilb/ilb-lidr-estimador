@@ -15,6 +15,7 @@ import app.routers.estimations as est
 from app import logging_config
 from app.logging_config import configure_logging, get_logger
 from app.main import app
+from app.schemas.results import EstimationResult
 from app.services import llm_service as svc
 from helpers import (
     FAKE_ANTHROPIC_KEY,
@@ -188,7 +189,7 @@ def fake_service(monkeypatch):
             if isinstance(behavior, BaseException):
                 raise behavior
             get_logger("app.services.llm_service").info("inside_the_service")
-            return svc.EstimationResult(
+            return EstimationResult(
                 estimation="## Estimación: X",
                 model="claude-haiku-4-5",
                 provider="anthropic",

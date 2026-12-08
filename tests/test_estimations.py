@@ -11,9 +11,9 @@ from pydantic import SecretStr
 import app.routers.estimations as est
 from app.config import Settings
 from app.main import app
+from app.schemas.results import EstimationResult
 from app.services.evaluation import evaluate_estimation
 from app.services.llm_service import (
-    EstimationResult,
     IncompleteEstimationError,
     LLMUpstreamError,
     ProviderNotConfiguredError,
