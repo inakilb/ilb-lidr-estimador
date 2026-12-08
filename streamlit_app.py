@@ -468,7 +468,7 @@ def render_options(config: dict[str, Any] | None, problem: str | None) -> Option
             else:
                 st.caption(
                     "Sin respaldo: define `LLM_PROVIDERS` en el `.env` de la API (por ejemplo "
-                    "`anthropic,openai`) para probar otro proveedor si este falla."
+                    "`anthropic,openai,gemini`) para probar otro proveedor si este falla."
                 )
             st.caption(NO_KEY_HINT)
         use_examples = st.toggle(

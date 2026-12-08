@@ -13,6 +13,7 @@ import httpx
 import litellm
 from litellm import Choices, Message, ModelResponse, Usage
 from litellm.types.utils import (
+    CompletionTokensDetailsWrapper,
     Delta,
     ModelResponseStream,
     PromptTokensDetailsWrapper,
@@ -27,6 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 FAKE_ANTHROPIC_KEY = "sk-ant-test-FAKE-KEY-0001"
 FAKE_OPENAI_KEY = "sk-proj-test-FAKE-KEY-0002"
+FAKE_GEMINI_KEY = "AIza-test-FAKE-KEY-0004"
 
 
 def make_settings(**overrides: Any) -> Settings:
@@ -34,6 +36,15 @@ def make_settings(**overrides: Any) -> Settings:
     values: dict[str, Any] = {"anthropic_api_key": SecretStr(FAKE_ANTHROPIC_KEY)}
     values.update(overrides)
     return Settings(_env_file=None, **values)
+
+
+def make_gemini_settings(**overrides: Any) -> Settings:
+    values: dict[str, Any] = {
+        "llm_provider": "gemini",
+        "gemini_api_key": SecretStr(FAKE_GEMINI_KEY),
+    }
+    values.update(overrides)
+    return make_settings(**values)
 
 
 def make_openai_settings(**overrides: Any) -> Settings:
@@ -150,6 +161,46 @@ FakeLLMClient = FakeCompletion  # the name the tests used for the SDK fakes
 # --------------------------------------------------------------------------- fake streams
 
 
+def _gemini_usage(prompt: int, cached: int, completion: int, reasoning: int) -> Usage:
+    """Gemini usage as LiteLLM reports it: `prompt_tokens` includes the implicitly cached
+    tokens (in the details only), `completion_tokens` includes the thinking tokens."""
+    usage = Usage(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=prompt + completion,
+        prompt_tokens_details=PromptTokensDetailsWrapper(cached_tokens=cached),
+        completion_tokens_details=CompletionTokensDetailsWrapper(reasoning_tokens=reasoning),
+    )
+    usage.cache_read_input_tokens = None
+    usage.cache_creation_input_tokens = None
+    return usage
+
+
+def gemini_response(
+    content: str | None = "## Estimación: Test\n\n### Desglose de tareas\n...",
+    *,
+    finish_reason: str = "stop",
+    prompt_tokens: int = 6900,
+    cached: int = 6144,
+    completion_tokens: int = 1900,
+    reasoning_tokens: int = 400,
+) -> ModelResponse:
+    """A Gemini answer as LiteLLM returns it: OpenAI-style choices and finish reason, the
+    response `id` from Gemini's `responseId`, no request-ID header."""
+    return ModelResponse(
+        id="resp_gemini_test",
+        model="gemini-snapshot",
+        choices=[
+            Choices(
+                index=0,
+                finish_reason=finish_reason,
+                message=Message(content=content, role="assistant"),
+            )
+        ],
+        usage=_gemini_usage(prompt_tokens, cached, completion_tokens, reasoning_tokens),
+    )
+
+
 def _chunk(choices: list, *, model: str, chunk_id: str, usage: Any = None) -> ModelResponseStream:
     chunk = ModelResponseStream(id=chunk_id, model=model, choices=choices)
     if usage is not None:
@@ -247,6 +298,23 @@ def openai_chunks(
 
 class FakeOpenAIStream(FakeLiteLLMStream):
     """An OpenAI stream through LiteLLM (no request-ID header: the chunk ID is used)."""
+
+
+def gemini_chunks(
+    deltas: list[str], *, finish_reason: str | None = "stop", usage: Any = "default"
+) -> list[ModelResponseStream]:
+    """A Gemini stream as LiteLLM yields it: text deltas, then the finish reason on a chunk that
+    also carries the usage (Gemini sends usage metadata with its chunks, not on an empty one)."""
+    kw = {"model": "gemini-snapshot", "chunk_id": "resp_gemini_stream"}
+    chunks = [_chunk([_stream_choice(content=d)], **kw) for d in deltas]
+    if usage == "default":
+        usage = gemini_response().usage
+    chunks.append(_chunk([_stream_choice(finish=finish_reason)], usage=usage, **kw))
+    return chunks
+
+
+class FakeGeminiStream(FakeLiteLLMStream):
+    """A Gemini stream through LiteLLM (no request-ID header: the response ID is used)."""
 
 
 # --------------------------------------------------------------------------- log events

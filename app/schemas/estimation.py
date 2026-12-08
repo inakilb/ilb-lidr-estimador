@@ -54,22 +54,24 @@ class EstimationRequest(BaseModel):
     provider: LLMProvider | None = Field(
         default=None,
         description=(
-            "Override LLM_PROVIDER for this request. The provider's API key must be configured "
-            "on the server (else 422). Without `model`, the provider's default model is used: "
-            "LLM_MODEL for the configured provider, the catalog default for the other "
-            "(anthropic: claude-haiku-4-5; openai: gpt-4o-mini)."
+            "Override LLM_PROVIDER for this request: anthropic, openai or gemini. The provider's "
+            "API key must be configured on the server (else 422). Without `model`, the "
+            "provider's default model is used: LLM_MODEL for the configured provider, else the "
+            "first model of its list (ANTHROPIC_MODELS, OPENAI_MODELS, GEMINI_MODELS) or its "
+            "catalog default. GET /api/v1/config lists the providers and their models."
         ),
-        examples=["openai"],
+        examples=["gemini"],
     )
     model: str | None = Field(
         default=None,
         max_length=100,
         description=(
-            "Override the model for this request: a catalog model of the request's provider "
-            "(`provider`, else LLM_PROVIDER) (anthropic: claude-haiku-4-5, claude-haiku-5-5; "
-            "openai: gpt-4o-mini, gpt-6-luna)."
+            "Override the model for this request: one of the models the request's provider "
+            "(`provider`, else LLM_PROVIDER) offers, i.e. its model list on the server, or all "
+            "its catalog models when the list is empty (else 422). GET /api/v1/config lists "
+            "them, for example claude-sonnet-5-5, gpt-6.2-sol or gemini-4-hydrogen."
         ),
-        examples=["claude-haiku-5-5"],
+        examples=["claude-sonnet-5-5"],
     )
 
     use_cache: bool = Field(

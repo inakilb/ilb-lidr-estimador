@@ -1,5 +1,7 @@
 """LLM service: prompt, requests per provider/model, caching, usage, cost, errors (spec: llm-estimation-service)."""
 
+import json
+import logging
 import os
 import re
 from types import SimpleNamespace
@@ -15,13 +17,18 @@ import app.services.llm_service as svc
 from app.context.examples import ESTIMATION_EXAMPLES
 from helpers import (
     FAKE_ANTHROPIC_KEY,
+    FAKE_GEMINI_KEY,
     FAKE_OPENAI_KEY,
     REPO_ROOT,
     FakeAnthropicStream,
+    FakeGeminiStream,
     FakeOpenAIStream,
     anthropic_response,
     connection_error,
     events,
+    gemini_chunks,
+    gemini_response,
+    make_gemini_settings,
     make_openai_settings,
     make_settings,
     openai_chunks,
@@ -231,13 +238,14 @@ def test_openai_incomplete_estimation(fake_openai, response):
 # --------------------------------------------------------------------------- providers
 
 
-def test_registry_has_both_providers():
-    assert set(svc.PROVIDERS) == {"anthropic", "openai"}
+def test_registry_has_the_three_providers():
+    assert set(svc.PROVIDERS) == {"anthropic", "openai", "gemini"}
+    assert svc.PROVIDERS["gemini"] == svc.ProviderInfo(prefix="gemini", key_field="gemini_api_key")
 
 
 def test_unregistered_provider_raises_without_calls(fake_anthropic):
     client = fake_anthropic()
-    settings = make_settings().model_copy(update={"llm_provider": "gemini"})
+    settings = make_settings().model_copy(update={"llm_provider": "mistral"})
     with pytest.raises(svc.UnsupportedProviderError):
         svc.generate_estimation(TRANSCRIPTION, settings)
     assert client.calls == []
@@ -544,28 +552,43 @@ def test_available_providers():
     assert svc.available_providers(only_openai) == ["openai"]
 
 
-def test_provider_models_default_first():
-    assert svc.provider_models(make_settings(), "anthropic") == [
-        "claude-haiku-4-5",
-        "claude-haiku-5-5",
-    ]
-    assert svc.provider_models(both_keys(), "openai") == ["gpt-4o-mini", "gpt-6-luna"]
+ANTHROPIC_MODELS = [
+    "claude-haiku-4-5",
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-opus-5-5",
+]
+OPENAI_MODELS = ["gpt-4o-mini", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.2-astra"]
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-4-carbon",
+]
+
+
+def test_provider_models_default_first_in_catalog_order():
+    assert svc.provider_models(make_settings(), "anthropic") == ANTHROPIC_MODELS
+    assert svc.provider_models(both_keys(), "openai") == OPENAI_MODELS
+    assert svc.provider_models(make_settings(), "gemini") == GEMINI_MODELS
 
 
 def test_provider_models_with_llm_model():
     settings = make_settings(llm_model="claude-haiku-5-5")
-    assert svc.provider_models(settings, "anthropic") == ["claude-haiku-5-5", "claude-haiku-4-5"]
+    assert svc.provider_models(settings, "anthropic") == [
+        "claude-haiku-5-5",
+        "claude-haiku-4-5",
+        *ANTHROPIC_MODELS[2:],
+    ]
     # LLM_MODEL only applies to the configured provider.
     assert svc.provider_models(settings, "openai")[0] == "gpt-4o-mini"
 
 
 def test_provider_models_with_an_off_catalog_llm_model():
     settings = make_settings(llm_model="claude-future-9")
-    assert svc.provider_models(settings, "anthropic") == [
-        "claude-future-9",
-        "claude-haiku-4-5",
-        "claude-haiku-5-5",
-    ]
+    assert svc.provider_models(settings, "anthropic") == ["claude-future-9", *ANTHROPIC_MODELS]
 
 
 def test_evaluate_false_skips_the_evaluation(fake_anthropic, monkeypatch):
@@ -1023,22 +1046,17 @@ def test_no_fallback_means_null_fallback_from(fake_anthropic, caplog):
     assert not events(caplog, "llm_fallback")
 
 
-def test_fallback_order_with_three_providers(monkeypatch):
+def test_fallback_order_with_three_providers():
     """The review's example: anthropic, openai, gemini; a request on openai falls back to
-    anthropic, then gemini (a fake third provider, since Gemini is not registered yet)."""
-    from app import model_catalog
-
-    monkeypatch.setattr(
-        model_catalog, "DEFAULT_MODELS", {**model_catalog.DEFAULT_MODELS, "gemini": "gemini-x"}
-    )
-    configured = with_fallback().model_copy(
+    anthropic, then gemini, each with its default model."""
+    configured = with_fallback(gemini_api_key=SecretStr(FAKE_GEMINI_KEY)).model_copy(
         update={"llm_providers": ["anthropic", "openai", "gemini"]}
     )
     on_openai = configured.model_copy(update={"llm_provider": "openai", "llm_model": "gpt-4o-mini"})
     targets = svc._fallback_targets(configured, on_openai)
     assert [(t.llm_provider, t.llm_model) for t in targets] == [
         ("anthropic", "claude-haiku-4-5"),
-        ("gemini", "gemini-x"),
+        ("gemini", "gemini-3.5-flash-lite"),
     ]
     assert [t.llm_provider for t in svc._fallback_targets(configured, configured)] == [
         "openai",
@@ -1140,3 +1158,158 @@ def test_importing_the_service_does_not_load_dotenv(tmp_path):
         check=True,
     ).stdout.strip()
     assert out == "None None"
+
+
+# --------------------------------------------------------------------------- Gemini
+
+
+def all_keys(**overrides) -> svc.Settings:
+    """Anthropic configured, with the OpenAI and Gemini keys set too."""
+    return make_settings(
+        openai_api_key=SecretStr(FAKE_OPENAI_KEY),
+        gemini_api_key=SecretStr(FAKE_GEMINI_KEY),
+        **overrides,
+    )
+
+
+def test_gemini_request_shape(fake_gemini):
+    client = fake_gemini()
+    svc.generate_estimation(TRANSCRIPTION, make_gemini_settings())
+    [call] = client.calls
+    assert call["model"] == "gemini/gemini-3.5-flash-lite"
+    assert call["api_key"] == FAKE_GEMINI_KEY
+    system, user = call["messages"]
+    assert system == {"role": "system", "content": svc.build_system_prompt()}  # plain text
+    assert user["role"] == "user" and TRANSCRIPTION in user["content"]
+    assert call["max_completion_tokens"] == 16000
+    for absent in ("max_tokens", "prompt_cache_key", "temperature", "top_p", "reasoning_effort"):
+        assert absent not in call, absent
+    assert "cache_control" not in json.dumps(call["messages"])
+
+
+def test_gemini_usage_cost_and_request_id(fake_gemini, caplog):
+    fake_gemini(gemini_response(prompt_tokens=6900, cached=6144, completion_tokens=1900))
+    with caplog.at_level(logging.INFO, logger="app"):
+        result = svc.generate_estimation(TRANSCRIPTION, make_gemini_settings())
+    assert (result.provider, result.model) == ("gemini", "gemini-3.5-flash-lite")
+    assert (result.input_tokens, result.cache_read_input_tokens) == (756, 6144)
+    assert (result.output_tokens, result.cache_creation_input_tokens) == (1900, 0)
+    expected = (756 * 0.30 + 1900 * 2.50 + 6144 * 0.03) / 1_000_000
+    assert result.estimated_cost_usd == round(expected, 6)
+    [generated] = events(caplog, "estimation_generated")
+    assert generated["provider_request_id"] == "resp_gemini_test"  # the response ID
+
+
+@pytest.mark.parametrize("finish", ["length", "content_filter"])
+def test_gemini_truncated_or_filtered(fake_gemini, finish):
+    fake_gemini(gemini_response(finish_reason=finish))
+    with pytest.raises(svc.IncompleteEstimationError):
+        svc.generate_estimation(TRANSCRIPTION, make_gemini_settings())
+
+
+def test_gemini_stream_with_a_provider_override(fake_gemini):
+    client = fake_gemini(FakeGeminiStream(gemini_chunks(DELTAS)))
+    stream = svc.stream_estimation(TRANSCRIPTION, all_keys(), provider="gemini")
+    assert "".join(stream) == "".join(DELTAS)
+    assert (stream.result.provider, stream.result.model) == ("gemini", "gemini-3.5-flash-lite")
+    assert stream.result.cache_read_input_tokens == 6144 and stream.result.output_tokens == 1900
+    [call] = client.calls
+    assert call["stream"] is True and call["stream_options"] == {"include_usage": True}
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "retryable"),
+    [(429, "rate_limited", True), (503, "server_error", True), (400, "rejected", False)],
+)
+def test_gemini_errors_are_mapped(fake_gemini, status, reason, retryable):
+    fake_gemini(status_error(None, status, provider="gemini"))
+    with pytest.raises(svc.LLMUpstreamError) as error:
+        svc.generate_estimation(TRANSCRIPTION, make_gemini_settings())
+    assert (error.value.reason, error.value.retryable) == (reason, retryable)
+    assert FAKE_GEMINI_KEY not in str(error.value)
+
+
+CLAUDE_LOW = {"output_config": {"effort": "low"}}
+LOW = {"reasoning_effort": "low"}
+
+
+@pytest.mark.parametrize(
+    ("model", "provider", "options"),
+    [
+        ("claude-haiku-4-5", "anthropic", {}),
+        ("claude-haiku-5-5", "anthropic", CLAUDE_LOW),
+        ("claude-sonnet-5-5", "anthropic", CLAUDE_LOW),
+        ("claude-sonnet-5", "anthropic", CLAUDE_LOW),
+        ("claude-opus-5-5", "anthropic", CLAUDE_LOW),
+        ("gpt-4o-mini", "openai", {}),
+        ("gpt-6-luna", "openai", LOW),
+        ("gpt-6.2-sol", "openai", LOW),
+        ("gpt-6.1-sol", "openai", LOW),
+        ("gpt-6.2-astra", "openai", LOW),
+        ("gemini-3.5-flash-lite", "gemini", {}),
+        ("gemini-3.1-flash-lite", "gemini", {}),
+        ("gemini-4-hydrogen", "gemini", LOW),
+        ("gemini-3.8-flash", "gemini", LOW),
+        ("gemini-4-carbon", "gemini", LOW),
+    ],
+)
+def test_request_options_per_model(
+    fake_anthropic, fake_openai, fake_gemini, model, provider, options
+):
+    clients = {"anthropic": fake_anthropic(), "openai": fake_openai(), "gemini": fake_gemini()}
+    result = svc.generate_estimation(TRANSCRIPTION, all_keys(), provider=provider, model=model)
+    [call] = clients[provider].calls
+    assert call["model"] == f"{provider}/{model}" and result.model == model
+    for key in ("output_config", "reasoning_effort", "thinking"):
+        assert call.get(key) == options.get(key), key
+
+
+# --------------------------------------------------------------------------- model lists
+
+
+def test_request_model_must_be_in_the_providers_list(fake_anthropic):
+    client = fake_anthropic()
+    settings = make_settings(anthropic_models=["claude-haiku-4-5", "claude-sonnet-5-5"])
+    with pytest.raises(svc.UnsupportedModelError) as error:
+        svc.generate_estimation(TRANSCRIPTION, settings, model="claude-opus-5-5")
+    message = str(error.value)
+    assert "ANTHROPIC_MODELS" in message
+    assert "claude-haiku-4-5, claude-sonnet-5-5" in message and client.calls == []
+    svc.generate_estimation(TRANSCRIPTION, settings, model="claude-sonnet-5-5")
+    assert client.calls[0]["model"] == "anthropic/claude-sonnet-5-5"
+
+
+def test_other_providers_default_comes_from_its_list(fake_gemini):
+    client = fake_gemini()
+    settings = all_keys(gemini_models=["gemini-4-hydrogen", "gemini-3.5-flash-lite"])
+    assert svc.default_model(settings, "gemini") == "gemini-4-hydrogen"
+    assert svc.provider_models(settings, "gemini") == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+    svc.generate_estimation(TRANSCRIPTION, settings, provider="gemini")
+    assert client.calls[0]["model"] == "gemini/gemini-4-hydrogen"
+
+
+def test_configured_provider_default_comes_from_its_list():
+    settings = make_settings(anthropic_models=["claude-sonnet-5-5", "claude-haiku-4-5"])
+    assert settings.llm_model == "claude-sonnet-5-5"
+    assert svc.provider_models(settings, "anthropic") == ["claude-sonnet-5-5", "claude-haiku-4-5"]
+
+
+def test_fallback_to_gemini_uses_its_list_default(fake_anthropic, fake_gemini):
+    fake_anthropic(status_error(litellm.APIError, 529))
+    gemini = fake_gemini()
+    settings = make_settings(
+        gemini_api_key=SecretStr(FAKE_GEMINI_KEY),
+        llm_providers=["anthropic", "gemini"],
+        gemini_models=["gemini-4-hydrogen"],
+    )
+    result = svc.generate_estimation(TRANSCRIPTION, settings)
+    assert gemini.calls[0]["model"] == "gemini/gemini-4-hydrogen"
+    assert (result.provider, result.model) == ("gemini", "gemini-4-hydrogen")
+    assert result.fallback.requested_provider == "anthropic"
+
+
+def test_available_providers_with_three_keys():
+    openai_first = make_openai_settings(
+        anthropic_api_key=SecretStr(FAKE_ANTHROPIC_KEY), gemini_api_key=SecretStr(FAKE_GEMINI_KEY)
+    )
+    assert svc.available_providers(openai_first) == ["openai", "anthropic", "gemini"]

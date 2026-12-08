@@ -13,9 +13,9 @@ from urllib.parse import urlsplit
 from pydantic import PositiveInt, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from app.model_catalog import DEFAULT_MODELS, MODEL_PATTERNS
+from app.model_catalog import DEFAULT_MODELS, MODEL_PATTERNS, MODELS
 
-LLMProvider = Literal["openai", "anthropic"]
+LLMProvider = Literal["openai", "anthropic", "gemini"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 # An origin is scheme://host[:port]: no path, query or trailing slash, never a wildcard.
@@ -36,6 +36,7 @@ class Settings(BaseSettings):
 
     openai_api_key: SecretStr | None = None
     anthropic_api_key: SecretStr | None = None
+    gemini_api_key: SecretStr | None = None
     llm_provider: LLMProvider = "anthropic"
     llm_model: str | None = None
     app_env: str = "development"
@@ -46,6 +47,11 @@ class Settings(BaseSettings):
     # Providers in fallback order, comma-separated (e.g. "anthropic,openai"). Empty = only
     # LLM_PROVIDER, no fallback. Each provider uses its default model.
     llm_providers: Annotated[list[LLMProvider], NoDecode] = []
+    # Models offered for each provider, comma-separated, in order; the first is its default.
+    # Each must be a catalog model of that provider. Empty = all its catalog models.
+    anthropic_models: Annotated[list[str], NoDecode] = []
+    openai_models: Annotated[list[str], NoDecode] = []
+    gemini_models: Annotated[list[str], NoDecode] = []
     # Response cache (Redis). An empty REDIS_URL turns the cache off. The credentials have their
     # own variables and are never part of the URL.
     redis_url: str | None = None
@@ -61,6 +67,36 @@ class Settings(BaseSettings):
             return []
         entries = value.split(",") if isinstance(value, str) else list(value)
         return [str(name).strip() for name in entries if str(name).strip()]
+
+    @field_validator("anthropic_models", "openai_models", "gemini_models", mode="before")
+    @classmethod
+    def _parse_models(cls, value: object) -> list[str]:
+        """Split and trim a comma-separated model list; drop repeats, keep the order."""
+        if value is None:
+            return []
+        entries = value.split(",") if isinstance(value, str) else list(value)
+        models: list[str] = []
+        for raw in entries:
+            name = str(raw).strip()
+            if name and name not in models:
+                models.append(name)
+        return models
+
+    @model_validator(mode="after")
+    def _check_model_lists(self) -> "Settings":
+        """Every listed model is a catalog model of that list's provider."""
+        for provider in sorted(DEFAULT_MODELS):  # every provider with catalog models
+            for model in self.models_list(provider):
+                info = MODELS.get(model)
+                if info is None or info.provider != provider:
+                    raise ValueError(
+                        f"{provider}_models: {model!r} is not a catalog model of the {provider} provider"
+                    )
+        return self
+
+    def models_list(self, provider: str) -> list[str]:
+        """The model list configured for a provider (`<PROVIDER>_MODELS`); empty if unset."""
+        return list(getattr(self, f"{provider}_models", None) or [])
 
     @field_validator("cors_allowed_origins", mode="before")
     @classmethod
@@ -133,7 +169,8 @@ class Settings(BaseSettings):
                         f"{self.llm_provider}; leave LLM_MODEL empty to use the provider's default model"
                     )
         if not self.llm_model:
-            self.llm_model = DEFAULT_MODELS[self.llm_provider]
+            listed = self.models_list(self.llm_provider)
+            self.llm_model = listed[0] if listed else DEFAULT_MODELS[self.llm_provider]
         self._check_provider_order()
         return self
 

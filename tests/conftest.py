@@ -14,11 +14,22 @@ from fastapi.testclient import TestClient
 
 from app import config, logging_config
 from app.services import cache, llm_service
-from helpers import REPO_ROOT, FakeLLMClient, anthropic_response, make_settings, openai_response
+from helpers import (
+    REPO_ROOT,
+    FakeLLMClient,
+    anthropic_response,
+    gemini_response,
+    make_settings,
+    openai_response,
+)
 
 CONFIG_VARS = (
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "ANTHROPIC_MODELS",
+    "OPENAI_MODELS",
+    "GEMINI_MODELS",
     "LLM_PROVIDER",
     "LLM_MODEL",
     "LLM_PROVIDERS",
@@ -29,6 +40,7 @@ CONFIG_VARS = (
     "REDIS_USERNAME",
     "REDIS_PASSWORD",
     "CACHE_TTL_SECONDS",
+    "ESTIMATOR_API_BASE_URL",
 )
 
 
@@ -89,6 +101,17 @@ def fake_anthropic(fake_llm):
     def install(result: Any = None) -> FakeLLMClient:
         fake_llm["anthropic"] = FakeLLMClient(anthropic_response() if result is None else result)
         return fake_llm["anthropic"]
+
+    return install
+
+
+@pytest.fixture
+def fake_gemini(fake_llm):
+    """Install a fake Gemini answer; call `fake_gemini(result)` to set what it returns."""
+
+    def install(result: Any = None) -> FakeLLMClient:
+        fake_llm["gemini"] = FakeLLMClient(gemini_response() if result is None else result)
+        return fake_llm["gemini"]
 
     return install
 

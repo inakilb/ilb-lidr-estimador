@@ -338,7 +338,7 @@ def test_provider_not_configured_is_422(api_client, service):
 def test_unknown_provider_rejected_by_the_schema(api_client, service):
     calls = service()
     response = api_client.post(
-        URL, json={"transcription": VALID_TRANSCRIPTION, "provider": "gemini"}
+        URL, json={"transcription": VALID_TRANSCRIPTION, "provider": "mistral"}
     )
     assert response.status_code == 422
     assert calls == []
@@ -432,3 +432,21 @@ def test_openapi_documents_the_fallback(api_client):
     reasons = json.dumps(schemas["FallbackResponse"])
     for reason in ("rate_limited", "server_error", "timeout", "quota_exhausted", "auth_error"):
         assert reason in reasons
+
+
+def test_gemini_provider_accepted(monkeypatch, fake_gemini):
+    from helpers import FAKE_GEMINI_KEY, make_settings
+
+    client = fake_gemini()
+    settings = make_settings(gemini_api_key=SecretStr(FAKE_GEMINI_KEY))
+    app.dependency_overrides[est.settings_dependency] = lambda: settings
+    try:
+        with TestClient(app) as http:
+            response = http.post(
+                URL, json={"transcription": VALID_TRANSCRIPTION, "provider": "gemini"}
+            )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert response.json()["provider"] == "gemini"
+    assert client.calls[0]["model"] == "gemini/gemini-3.5-flash-lite"

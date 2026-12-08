@@ -28,9 +28,11 @@ from helpers import (
     FAKE_OPENAI_KEY,
     REPO_ROOT,
     FakeAnthropicStream,
+    FakeGeminiStream,
     FakeOpenAIStream,
     anthropic_response,
     events,
+    gemini_chunks,
     openai_chunks,
     status_error,
 )
@@ -599,7 +601,13 @@ def test_option_defaults(configured):
     assert provider_select(at).options == ["anthropic"]
     assert provider_select(at).value == "anthropic"
     assert model_select(at).label == "Modelo"
-    assert model_select(at).options == ["claude-haiku-4-5", "claude-haiku-5-5"]
+    assert model_select(at).options == [
+        "claude-haiku-4-5",
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5",
+        "claude-opus-5-5",
+    ]
     assert model_select(at).value == "claude-haiku-4-5"
     toggles = {t.label: t.value for t in at.sidebar.toggle}
     assert toggles == {
@@ -617,7 +625,13 @@ def test_only_the_configured_providers_models(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", FAKE_OPENAI_KEY)
     at = run_app()
     assert provider_select(at).options == ["openai"]
-    assert model_select(at).options == ["gpt-4o-mini", "gpt-6-luna"]
+    assert model_select(at).options == [
+        "gpt-4o-mini",
+        "gpt-6-luna",
+        "gpt-6.2-sol",
+        "gpt-6.1-sol",
+        "gpt-6.2-astra",
+    ]
     assert "ANTHROPIC_API_KEY" not in sidebar_text(at)
     assert FAKE_OPENAI_KEY not in sidebar_text(at)
 
@@ -636,7 +650,13 @@ def test_provider_change_resets_the_model(both_keys):
     model_select(at).set_value("claude-haiku-5-5").run()
     provider_select(at).set_value("openai").run()
     assert not at.exception, at.exception
-    assert model_select(at).options == ["gpt-4o-mini", "gpt-6-luna"]
+    assert model_select(at).options == [
+        "gpt-4o-mini",
+        "gpt-6-luna",
+        "gpt-6.2-sol",
+        "gpt-6.1-sol",
+        "gpt-6.2-astra",
+    ]
     assert model_select(at).value == "gpt-4o-mini"
 
 
@@ -890,3 +910,18 @@ def test_answer_from_the_fallback(ordered_providers, fake_anthropic, fake_openai
     assert metrics["provider"] == "openai" and metrics["fallback_from_provider"] == "anthropic"
     assert metrics["fallback_reason"] == "server_error"
     assert "Respondida por openai · gpt-4o-mini" in sidebar_text(at)
+
+
+def test_gemini_offered_and_used(monkeypatch, fake_gemini):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", FAKE_ANTHROPIC_KEY)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test-FAKE-KEY-0004")
+    monkeypatch.setenv("GEMINI_MODELS", "gemini-4-hydrogen,gemini-3.5-flash-lite")
+    client = fake_gemini(FakeGeminiStream(gemini_chunks(["## Estimación", ": Gemini"])))
+    at = run_app()
+    assert provider_select(at).options == ["anthropic", "gemini"]
+    provider_select(at).set_value("gemini").run()
+    assert model_select(at).options == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+    at = submit(at, TRANSCRIPTION_1)
+    assert client.calls[0]["model"] == "gemini/gemini-4-hydrogen"
+    assert at.chat_message[1].markdown[0].value == "## Estimación: Gemini"
+    assert "gemini" in sidebar_text(at)

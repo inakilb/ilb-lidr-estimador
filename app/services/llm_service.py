@@ -431,10 +431,11 @@ class ProviderInfo:
     key_field: str  # Settings field holding the provider's API key
 
 
-# Provider name (LLM_PROVIDER) -> its registration. Both go through the same LiteLLM call path.
+# Provider name (LLM_PROVIDER) -> its registration. All go through the same LiteLLM call path.
 PROVIDERS: dict[str, ProviderInfo] = {
     "anthropic": ProviderInfo(prefix="anthropic", key_field="anthropic_api_key"),
     "openai": ProviderInfo(prefix="openai", key_field="openai_api_key"),
+    "gemini": ProviderInfo(prefix="gemini", key_field="gemini_api_key"),
 }
 
 
@@ -450,9 +451,12 @@ def _call_kwargs(
 
     The per-provider differences are data: Anthropic gets the system prompt as one block marked
     for prompt caching and `max_tokens`; OpenAI caches prompts of 1,024+ tokens automatically
-    and gets a fixed `prompt_cache_key` per prompt variant and `max_completion_tokens`. The
-    catalog's per-model options (Haiku 5.5 `output_config`, GPT-6 Luna `reasoning_effort`) are
-    passed as they are.
+    and gets a fixed `prompt_cache_key` per prompt variant and `max_completion_tokens`; Gemini
+    caches repeated prefixes implicitly, so it gets a plain system message (sent by LiteLLM as
+    the system instruction) and `max_completion_tokens`, with no cache parameter (LiteLLM would
+    reject `prompt_cache_key` for it). The catalog's per-model options (Claude
+    `output_config`, `reasoning_effort`, which LiteLLM sends to Gemini as `thinkingLevel`)
+    are passed as they are.
     """
     provider = settings.llm_provider
     model = settings.llm_model
@@ -469,6 +473,9 @@ def _call_kwargs(
             {"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}}
         ]
         kwargs["max_tokens"] = MAX_TOKENS
+    elif provider == "gemini":
+        system = system_prompt
+        kwargs["max_completion_tokens"] = MAX_TOKENS
     else:
         system = system_prompt
         kwargs["max_completion_tokens"] = MAX_TOKENS
@@ -869,23 +876,32 @@ def available_providers(settings: Settings) -> list[str]:
     return [p for p in names if p in PROVIDERS and _has_api_key(settings, p)]
 
 
+def models_for(settings: Settings, provider: str) -> list[str]:
+    """The models `provider` offers, in order: its model list (`<PROVIDER>_MODELS`), or all of
+    its catalog models in catalog order (cheap to frontier, the catalog default first)."""
+    listed = settings.models_list(provider)
+    if listed:
+        return listed
+    default = model_catalog.DEFAULT_MODELS.get(provider)
+    catalog = [name for name, info in model_catalog.MODELS.items() if info.provider == provider]
+    return [default, *(m for m in catalog if m != default)] if default in catalog else catalog
+
+
 def default_model(settings: Settings, provider: str) -> str:
     """The model used for `provider` when the request sets none: LLM_MODEL for the configured
-    provider, the catalog default for any other."""
+    provider, else the first model it offers (its list's first entry or catalog default)."""
     if provider == settings.llm_provider and settings.llm_model:
         return settings.llm_model
-    return model_catalog.DEFAULT_MODELS[provider]
+    offered = models_for(settings, provider)
+    return offered[0] if offered else model_catalog.DEFAULT_MODELS[provider]
 
 
 def provider_models(settings: Settings, provider: str) -> list[str]:
-    """The models a request on `provider` may choose, for display: its default model first
-    (LLM_MODEL for the configured provider, even if it is not in the catalog), then the
-    provider's other catalog models in alphabetical order."""
+    """The models a request on `provider` may choose (also for display): its default model
+    first (LLM_MODEL for the configured provider, even if it is not in the catalog), then the
+    rest of the models it offers, in order (`models_for()`)."""
     first = default_model(settings, provider)
-    catalog = sorted(
-        name for name, info in model_catalog.MODELS.items() if info.provider == provider
-    )
-    return [first, *(name for name in catalog if name != first)]
+    return [first, *(name for name in models_for(settings, provider) if name != first)]
 
 
 def _resolve_settings(settings: Settings, provider_name: str, model: str | None) -> Settings:
@@ -898,16 +914,15 @@ def _resolve_settings(settings: Settings, provider_name: str, model: str | None)
             f"set; available providers: {', '.join(available) or 'none'}."
         )
     if model:
-        info = model_catalog.MODELS.get(model)
-        if info is None or info.provider != provider_name:
-            allowed = sorted(
-                m for m, i in model_catalog.MODELS.items() if i.provider == provider_name
-            )
-            reason = (
-                "is not in the model catalog"
-                if info is None
-                else f"belongs to the {info.provider} provider"
-            )
+        allowed = provider_models(settings, provider_name)
+        if model not in allowed:
+            info = model_catalog.MODELS.get(model)
+            if info is None:
+                reason = "is not in the model catalog"
+            elif info.provider != provider_name:
+                reason = f"belongs to the {info.provider} provider"
+            else:
+                reason = f"is not in {provider_name.upper()}_MODELS"
             raise UnsupportedModelError(
                 f"Model '{model}' {reason}; for the {provider_name} provider the allowed "
                 f"models are: {', '.join(allowed)}."

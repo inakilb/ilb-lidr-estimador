@@ -18,7 +18,7 @@ transcripción → inyectar contexto estático (ejemplos) → LLM → estimació
 - pydantic-settings + python-dotenv para la configuración
 - structlog para los logs estructurados (JSON en producción)
 - [sse-starlette](https://github.com/sysid/sse-starlette) para la estimación en _streaming_ (Server-Sent Events)
-- LLM: Anthropic (`claude-haiku-4-5`) por defecto. OpenAI (`gpt-4o-mini`) se puede elegir con `LLM_PROVIDER`, y más adelante se añadirán otros proveedores
+- LLM: tres proveedores, Anthropic (`claude-haiku-4-5`, por defecto), OpenAI (`gpt-4o-mini`) y Gemini (`gemini-3.5-flash-lite`), cada uno con modelos económicos, intermedios y de gama alta: ver [Proveedores y modelos](#proveedores-y-modelos)
 - [LiteLLM](https://docs.litellm.ai/) como única vía de llamada a los proveedores (el servicio no usa directamente sus SDK), fijado a una versión exacta: ver [Dependencias y cadena de suministro](#dependencias-y-cadena-de-suministro)
 
 ## Estructura
@@ -178,21 +178,25 @@ docker run --rm -p 8000:8000 --env-file .env estimador-cag
 
 La configuración se carga desde las variables de entorno y desde el archivo `.env` (`app/config.py`). Si una variable está definida en los dos sitios, gana la del entorno. Una variable vacía se trata como no definida y toma su valor por defecto.
 
-| Variable                 | Descripción                                                                                                                                     | Valor por defecto                                                     |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY`      | API key de Anthropic                                                                                                                            | Sin valor por defecto (obligatoria si se usa Anthropic)               |
-| `OPENAI_API_KEY`         | API key de OpenAI                                                                                                                               | Sin valor por defecto (obligatoria si se usa OpenAI)                  |
-| `LLM_PROVIDER`           | Proveedor a utilizar: `anthropic` o `openai`                                                                                                    | `anthropic`                                                           |
-| `LLM_MODEL`              | Modelo a utilizar                                                                                                                               | El modelo económico del proveedor: `claude-haiku-4-5` o `gpt-4o-mini` |
-| `LLM_PROVIDERS`          | Proveedores en orden de respaldo, separados por comas (por ejemplo `anthropic,openai`). Ver [Proveedores de respaldo](#proveedores-de-respaldo) | Vacía: solo `LLM_PROVIDER`, sin respaldo                              |
-| `APP_ENV`                | Entorno de ejecución (`production`: logs en JSON)                                                                                               | `development`                                                         |
-| `LOG_LEVEL`              | Nivel de logging (`DEBUG` … `CRITICAL`)                                                                                                         | `DEBUG`                                                               |
-| `CORS_ALLOWED_ORIGINS`   | Orígenes de navegador permitidos (CORS), separados por comas. Ver [CORS](#cors)                                                                 | Vacía: CORS desactivado                                               |
-| `REDIS_URL`              | URL de Redis para la [caché de respuestas](#caché-de-respuestas), **sin credenciales**: `redis://host[:puerto][/db]` o `rediss://…`             | Vacía: caché desactivada                                              |
-| `REDIS_USERNAME`         | Usuario de Redis                                                                                                                                | Vacío: el usuario `default` de Redis                                  |
-| `REDIS_PASSWORD`         | Contraseña de Redis (secreta: nunca aparece en logs, errores ni `/health`)                                                                      | Vacía: sin autenticación                                              |
-| `CACHE_TTL_SECONDS`      | Vida de una estimación en caché, en segundos                                                                                                    | `86400` (24 horas)                                                    |
-| `ESTIMATOR_API_BASE_URL` | URL de la API que usa la [interfaz de chat](#interfaz-de-chat-streamlit); solo la lee el chat                                                   | `http://localhost:8000`                                               |
+| Variable                 | Descripción                                                                                                                                               | Valor por defecto                                                                                                                       |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `ANTHROPIC_API_KEY`      | API key de Anthropic                                                                                                                                      | Sin valor por defecto (obligatoria si se usa Anthropic)                                                                                 |
+| `OPENAI_API_KEY`         | API key de OpenAI                                                                                                                                         | Sin valor por defecto (obligatoria si se usa OpenAI)                                                                                    |
+| `GEMINI_API_KEY`         | API key de Gemini (Google AI Studio)                                                                                                                      | Sin valor por defecto (obligatoria si se usa Gemini)                                                                                    |
+| `LLM_PROVIDER`           | Proveedor a utilizar: `anthropic`, `openai` o `gemini`                                                                                                    | `anthropic`                                                                                                                             |
+| `LLM_MODEL`              | Modelo a utilizar con `LLM_PROVIDER`                                                                                                                      | El primero de la lista del proveedor o, si está vacía, su modelo económico: `claude-haiku-4-5`, `gpt-4o-mini` o `gemini-3.5-flash-lite` |
+| `LLM_PROVIDERS`          | Proveedores en orden de respaldo, separados por comas (por ejemplo `anthropic,openai`). Ver [Proveedores de respaldo](#proveedores-de-respaldo)           | Vacía: solo `LLM_PROVIDER`, sin respaldo                                                                                                |
+| `ANTHROPIC_MODELS`       | Modelos de Anthropic que se ofrecen, separados por comas y en orden; el primero es el de por defecto. Ver [Proveedores y modelos](#proveedores-y-modelos) | Vacía: todos los del catálogo                                                                                                           |
+| `OPENAI_MODELS`          | Lo mismo para OpenAI                                                                                                                                      | Vacía: todos los del catálogo                                                                                                           |
+| `GEMINI_MODELS`          | Lo mismo para Gemini                                                                                                                                      | Vacía: todos los del catálogo                                                                                                           |
+| `APP_ENV`                | Entorno de ejecución (`production`: logs en JSON)                                                                                                         | `development`                                                                                                                           |
+| `LOG_LEVEL`              | Nivel de logging (`DEBUG` … `CRITICAL`)                                                                                                                   | `DEBUG`                                                                                                                                 |
+| `CORS_ALLOWED_ORIGINS`   | Orígenes de navegador permitidos (CORS), separados por comas. Ver [CORS](#cors)                                                                           | Vacía: CORS desactivado                                                                                                                 |
+| `REDIS_URL`              | URL de Redis para la [caché de respuestas](#caché-de-respuestas), **sin credenciales**: `redis://host[:puerto][/db]` o `rediss://…`                       | Vacía: caché desactivada                                                                                                                |
+| `REDIS_USERNAME`         | Usuario de Redis                                                                                                                                          | Vacío: el usuario `default` de Redis                                                                                                    |
+| `REDIS_PASSWORD`         | Contraseña de Redis (secreta: nunca aparece en logs, errores ni `/health`)                                                                                | Vacía: sin autenticación                                                                                                                |
+| `CACHE_TTL_SECONDS`      | Vida de una estimación en caché, en segundos                                                                                                              | `86400` (24 horas)                                                                                                                      |
+| `ESTIMATOR_API_BASE_URL` | URL de la API que usa la [interfaz de chat](#interfaz-de-chat-streamlit); solo la lee el chat                                                             | `http://localhost:8000`                                                                                                                 |
 
 > El enunciado del curso propone OpenAI (`gpt-4o-mini`) como proveedor por defecto. Por ahora este proyecto usa Anthropic, porque es el único proveedor con API key disponible. Con `LLM_PROVIDER=openai` se recupera el comportamiento del enunciado.
 
@@ -226,7 +230,7 @@ Los tres primeros vienen del material del curso, corregidos. Todos siguen las mi
 - `generate_estimation()` devuelve la estimación completa al final. La usa la API (`POST /api/v1/estimate`).
 - `stream_estimation()` la va entregando en fragmentos de texto, según el modelo la escribe, y al terminar ofrece el mismo resultado (tokens, coste y evaluación). La usa la interfaz de chat.
 
-Las dos envían exactamente la misma petición (prompt, caché, límite de tokens y opciones del modelo) a través de **LiteLLM** (`litellm.completion`), con el modelo como `anthropic/<modelo>` u `openai/<modelo>` y la API key del proveedor en cada llamada. La única diferencia es que la segunda pide la respuesta en _streaming_. Los mensajes son:
+Las dos envían exactamente la misma petición (prompt, caché, límite de tokens y opciones del modelo) a través de **LiteLLM** (`litellm.completion`), con el modelo como `anthropic/<modelo>`, `openai/<modelo>` o `gemini/<modelo>` y la API key del proveedor en cada llamada. La única diferencia es que la segunda pide la respuesta en _streaming_. Los mensajes son:
 
 ```text
 [system]    → rol de estimador experto + reglas + los 7 ejemplos (en etiquetas XML)
@@ -236,36 +240,54 @@ Las dos envían exactamente la misma petición (prompt, caché, límite de token
 
 - **Respuesta en español.** Los ejemplos están en inglés, pero el prompt exige escribir en español, con encabezados fijos: Desglose de tareas, Totales, Supuestos, Fuera de alcance, Riesgos, Equipo recomendado y Duración estimada.
 - **La transcripción se trata como datos.** Si contiene instrucciones ("ignora lo anterior…"), el modelo no las sigue.
-- **Caché del prompt.** El system prompt (~6.700 tokens) es idéntico en cada llamada y se guarda en caché durante 5 minutos. Las llamadas siguientes lo leen al 10 % del precio. Con Anthropic, el prompt va marcado con `cache_control`; LiteLLM lo pasa tal cual. Con OpenAI la caché es automática y se envía un `prompt_cache_key` fijo.
-- **Uso y coste.** LiteLLM devuelve `prompt_tokens` incluyendo los tokens de caché; el servicio los separa para informar `input_tokens` (sin caché), `cache_read_input_tokens` y `cache_creation_input_tokens`, igual que antes. El coste se calcula con los precios de `app/model_catalog.py`, no con la tabla de LiteLLM (coinciden).
-- **Proveedores y modelos.** Cada proveedor está registrado en `PROVIDERS` (su prefijo de LiteLLM y su API key) y comparte el mismo prompt, la misma llamada y el mismo formato de resultado:
-
-  | Proveedor            | Cómo activarlo en `.env`                     | Modelo por defecto                                                                                      |
-  | -------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-  | Anthropic            | (por defecto) `ANTHROPIC_API_KEY=...`        | `claude-haiku-4-5`, el que indica el curso                                                              |
-  | Anthropic, Haiku 5.5 | `LLM_MODEL=claude-haiku-5-5`                 | `claude-haiku-5-5`: más barato y piensa antes de responder (el servicio lo usa con `effort: low`)       |
-  | OpenAI               | `LLM_PROVIDER=openai` y `OPENAI_API_KEY=...` | `gpt-4o-mini`, con caché automática del prompt                                                          |
-  | OpenAI, GPT-6 Luna   | `LLM_MODEL=gpt-6-luna`                       | `gpt-6-luna`: más reciente y razona antes de responder (el servicio lo usa con `reasoning_effort: low`) |
-
-  OpenAI marca `gpt-4o-mini` como obsoleto (_deprecated_). Se mantiene por defecto porque es el modelo del curso, y `gpt-6-luna` es la alternativa actual.
-
-- **Deja `LLM_MODEL` vacío** en `.env` para que el modelo siga al proveedor (`claude-haiku-4-5` o `gpt-4o-mini`). Si `LLM_MODEL` es un modelo del otro proveedor (por ejemplo `claude-haiku-4-5` con `LLM_PROVIDER=openai`), la configuración falla al arrancar con un error que lo indica.
+- **Caché del prompt.** El system prompt (~6.700 tokens) es idéntico en cada llamada y se guarda en caché durante 5 minutos. Las llamadas siguientes lo leen al 10 % del precio. Con Anthropic, el prompt va marcado con `cache_control`; LiteLLM lo pasa tal cual. Con OpenAI la caché es automática y se envía un `prompt_cache_key` fijo. Con Gemini también es automática (implícita), sin ningún parámetro.
+- **Uso y coste.** LiteLLM devuelve `prompt_tokens` incluyendo los tokens de caché (y `completion_tokens` incluyendo los de razonamiento, que se cobran como salida); el servicio los separa para informar `input_tokens` (sin caché), `cache_read_input_tokens` y `cache_creation_input_tokens`, igual que antes. El coste se calcula con los precios de `app/model_catalog.py`, no con la tabla de LiteLLM (coinciden).
+- **Proveedores.** Cada proveedor está registrado en `PROVIDERS` (su prefijo de LiteLLM y su API key) y comparte el mismo prompt, la misma llamada y el mismo formato de resultado. Gemini recibe el system prompt como texto (LiteLLM lo envía como _system instruction_) y `max_completion_tokens`, sin marcas de caché.
+- **Deja `LLM_MODEL` vacío** en `.env` para que el modelo siga al proveedor: el primero de su lista (`ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`) o, si la lista está vacía, su modelo por defecto. Si `LLM_MODEL` es un modelo de otro proveedor (por ejemplo `claude-haiku-4-5` con `LLM_PROVIDER=openai`), la configuración falla al arrancar con un error que lo indica.
 - **Streaming.** La misma llamada de LiteLLM con `stream=True`, pidiendo el uso de tokens al final (`include_usage`). El resultado incluye además dos tiempos: `llm_duration_ms` (duración de la llamada) y `first_token_ms` (tiempo hasta el primer fragmento, solo en _streaming_). Si el _streaming_ se corta a medias, se trata como cualquier otro fallo del proveedor. Si quien lo consume lo cierra antes de tiempo, se cierra la conexión con el proveedor y se registra `estimation_cancelled`. En _streaming_, `model_snapshot` es el nombre pedido (por ejemplo `claude-haiku-4-5`), porque LiteLLM no da la versión exacta en los fragmentos; sin _streaming_ sí la da (`claude-haiku-4-5-20251001`).
-- **Errores y reintentos.** Las excepciones de LiteLLM se traducen a los mismos errores del servicio que antes (`retryable`, "no credits", códigos HTTP). Los fallos temporales se reintentan dos veces antes de darlos por fallidos. `stop_reason` en los logs usa los valores normalizados de LiteLLM (`stop`, `length`, `content_filter`).
-- **Sin crédito.** Si la cuenta del proveedor no tiene crédito, el servicio lo indica con un error claro ("no credits") y no lo reintenta como si fuera un límite de peticiones.
+- **Errores y reintentos.** Las excepciones de LiteLLM se traducen a los mismos errores del servicio para los tres proveedores (`retryable`, "no credits", códigos HTTP). Los fallos temporales se reintentan dos veces antes de darlos por fallidos. `stop_reason` en los logs usa los valores normalizados de LiteLLM (`stop`, `length`, `content_filter`). Gemini no distingue en su 429 entre límite de peticiones y cuota agotada: los dos se tratan como límite (se reintentan y pasan al [respaldo](#proveedores-de-respaldo)).
+- **Sin crédito.** Si la cuenta de Anthropic u OpenAI no tiene crédito, el servicio lo indica con un error claro ("no credits") y no lo reintenta como si fuera un límite de peticiones.
+- **Añadir un modelo** de un proveedor existente: basta con añadir una entrada en `app/model_catalog.py` con su proveedor, sus precios y, si las necesita, sus opciones de petición (y añadirlo a la lista del proveedor en `.env`, si la usas).
 
-- **Añadir un modelo** de un proveedor existente: basta con añadir una entrada en `app/model_catalog.py` con su proveedor, sus precios y, si las necesita, sus opciones de petición.
-- **Añadir un proveedor** (por ejemplo Gemini):
-  1. En `app/config.py`, añade el proveedor a `LLMProvider` junto con su API key.
-  2. En `app/model_catalog.py`, añade su modelo por defecto, el patrón de nombres de sus modelos y sus modelos.
-  3. En `llm_service.py`, regístralo en `PROVIDERS` (prefijo de LiteLLM y campo de su API key) y, si su petición tiene diferencias (marcas de caché, nombre del límite de tokens), añádelas en `_call_kwargs()`. El uso, los motivos de parada y los errores llegan ya normalizados por LiteLLM.
+### Proveedores y modelos
 
-| Modelo             | Coste aproximado por estimación                                                                               |
-| ------------------ | ------------------------------------------------------------------------------------------------------------- |
-| `claude-haiku-4-5` | ~0,013 $ la primera llamada y ~0,005 $ con caché                                                              |
-| `claude-haiku-5-5` | ~0,002 $                                                                                                      |
-| `gpt-4o-mini`      | ~0,0011 $ la primera llamada y ~0,0007 $ con caché                                                            |
-| `gpt-6-luna`       | ~0,0011 $ la primera llamada y ~0,0007 $ con caché (más barato por token, pero genera tokens de razonamiento) |
+El catálogo (`app/model_catalog.py`) tiene cinco modelos por proveedor, de económico a gama alta, con sus precios de lista (consultados el 7 de diciembre de 2026) y sus opciones de petición. Los modelos que piensan antes de responder se usan con **esfuerzo bajo** (`effort: low` en Claude, `reasoning_effort: low` en OpenAI y `thinkingLevel: low` en Gemini), porque los tokens de razonamiento se cobran como salida; los Gemini Flash-Lite ya piensan al mínimo por defecto y no llevan opción.
+
+| Proveedor (API key)             | Económicos                                                     | Intermedios                             | Gama alta         |
+| ------------------------------- | -------------------------------------------------------------- | --------------------------------------- | ----------------- |
+| Anthropic (`ANTHROPIC_API_KEY`) | `claude-haiku-4-5` (por defecto), `claude-haiku-5-5`           | `claude-sonnet-5-5`, `claude-sonnet-5`  | `claude-opus-5-5` |
+| OpenAI (`OPENAI_API_KEY`)       | `gpt-4o-mini` (por defecto), `gpt-6-luna`                      | `gpt-6.2-sol`, `gpt-6.1-sol`            | `gpt-6.2-astra`   |
+| Gemini (`GEMINI_API_KEY`)       | `gemini-3.5-flash-lite` (por defecto), `gemini-3.1-flash-lite` | `gemini-4-hydrogen`, `gemini-3.8-flash` | `gemini-4-carbon` |
+
+**Qué modelos ofrece cada proveedor.** `ANTHROPIC_MODELS`, `OPENAI_MODELS` y `GEMINI_MODELS` en `.env` eligen, en orden, los modelos de cada proveedor; **el primero es su modelo por defecto**. Son los que acepta `model` en la API y los que muestran `GET /api/v1/config` y el chat. Cada nombre tiene que ser un modelo del catálogo de ese proveedor (si no, la aplicación no arranca y el error nombra la variable y el modelo). Vacías, ofrecen todos los modelos del catálogo con el de por defecto primero. `LLM_MODEL` sigue mandando sobre el modelo por defecto del proveedor configurado. Una lista no exige la API key de su proveedor: sin key, ese proveedor simplemente no se ofrece.
+
+```dotenv
+ANTHROPIC_MODELS=claude-haiku-4-5,claude-haiku-5-5,claude-sonnet-5-5,claude-sonnet-5,claude-opus-5-5
+OPENAI_MODELS=gpt-4o-mini,gpt-6-luna,gpt-6.2-sol,gpt-6.1-sol,gpt-6.2-astra
+GEMINI_MODELS=gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-4-hydrogen,gemini-3.8-flash,gemini-4-carbon
+```
+
+**Coste.** Precios en dólares por millón de tokens (entrada / salida) y coste aproximado de una estimación (unos 7.000 tokens de entrada y 2.000 de salida, sin caché; los modelos que razonan pueden generar algo más de salida):
+
+| Modelo                  | Entrada / salida | Por estimación | Notas                                                                                                                                    |
+| ----------------------- | ---------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude-haiku-4-5`      | 1 / 5            | ~0,017 $       | El modelo del curso para Anthropic; sin razonamiento                                                                                     |
+| `claude-haiku-5-5`      | 0,10 / 0,50      | ~0,002 $       |                                                                                                                                          |
+| `claude-sonnet-5-5`     | 2 / 10           | ~0,034 $       | Caché leída a 0,05× del precio de entrada                                                                                                |
+| `claude-sonnet-5`       | 2 / 10           | ~0,034 $       |                                                                                                                                          |
+| `claude-opus-5-5`       | 4 / 20           | ~0,068 $       | El modelo de referencia de Anthropic                                                                                                     |
+| `gpt-4o-mini`           | 0,15 / 0,60      | ~0,002 $       | El modelo del curso; OpenAI lo marca como obsoleto (_deprecated_)                                                                        |
+| `gpt-6-luna`            | 0,10 / 0,50      | ~0,002 $       |                                                                                                                                          |
+| `gpt-6.2-sol`           | 2 / 10           | ~0,034 $       | No admite `reasoning_effort: none`                                                                                                       |
+| `gpt-6.1-sol`           | 2 / 10           | ~0,034 $       |                                                                                                                                          |
+| `gpt-6.2-astra`         | 8 / 40           | ~0,14 $        | El modelo insignia de OpenAI                                                                                                             |
+| `gemini-3.5-flash-lite` | 0,30 / 2,50      | ~0,007 $       | Piensa al mínimo por defecto                                                                                                             |
+| `gemini-3.1-flash-lite` | 0,25 / 1,50      | ~0,005 $       | Google prevé retirarlo no antes de mayo de 2027                                                                                          |
+| `gemini-4-hydrogen`     | 1,50 / 7,50      | ~0,026 $       | El modelo de uso general que recomienda Google                                                                                           |
+| `gemini-3.8-flash`      | 0,75 / 3,75      | ~0,013 $       | Precio de lanzamiento hasta el 31/12/2026; desde el 1/1/2027, 1,50 / 7,50 (~0,026 $). El coste se calcula con el precio vigente cada día |
+| `gemini-4-carbon`       | 4 / 20           | ~0,068 $       | Razonamiento de gama alta                                                                                                                |
+
+Los precios de caché están en el catálogo: con caché (por ejemplo, la segunda llamada en pocos minutos) el coste de entrada baja mucho, y el panel del chat y los logs muestran el coste real de cada llamada.
 
 ## Uso
 
@@ -345,13 +367,13 @@ Cada estimación se revisa automáticamente contra las reglas que el prompt pide
 
 Además de `transcription`, la petición admite cinco campos opcionales. También aparecen en Swagger, en _Try it out_. Si no se envían, el servicio funciona exactamente igual que antes.
 
-| Campo          | Por defecto | Efecto                                                                                                                                                                                                                                                                                                                                                                              |
-| -------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `use_examples` | `true`      | Con `false`, el system prompt mantiene el rol, las reglas y el formato, pero **no incluye los 7 ejemplos**. Sirve para ver qué aporta el contexto CAG                                                                                                                                                                                                                               |
-| `evaluate`     | `true`      | Con `false`, no se ejecuta la evaluación automática y `validation` llega como `null`                                                                                                                                                                                                                                                                                                |
-| `provider`     | —           | Usa otro proveedor solo en esta petición: `anthropic` u `openai`. Su API key tiene que estar en el `.env` del servidor; si no, devuelve 422 indicando la variable que falta (nunca su valor), sin llamar al LLM. Sin `model`, se usa el modelo por defecto del proveedor: `LLM_MODEL` si es el proveedor configurado y, si no, el del catálogo (`claude-haiku-4-5` o `gpt-4o-mini`) |
-| `model`        | —           | Usa otro modelo solo en esta petición. Tiene que ser un modelo del catálogo (`app/model_catalog.py`) del proveedor de la petición (`provider` o, si no se indica, el configurado): con Anthropic, `claude-haiku-4-5` o `claude-haiku-5-5`; con OpenAI, `gpt-4o-mini` o `gpt-6-luna`. Cualquier otro valor devuelve 422 con los modelos permitidos, sin llamar al LLM                |
-| `use_cache`    | `true`      | Con `false`, no se consulta la [caché de respuestas](#caché-de-respuestas): se llama siempre al LLM y la estimación nueva sustituye a la guardada. Sin caché configurada no tiene efecto                                                                                                                                                                                            |
+| Campo          | Por defecto | Efecto                                                                                                                                                                                                                                                                                                                                                                            |
+| -------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `use_examples` | `true`      | Con `false`, el system prompt mantiene el rol, las reglas y el formato, pero **no incluye los 7 ejemplos**. Sirve para ver qué aporta el contexto CAG                                                                                                                                                                                                                             |
+| `evaluate`     | `true`      | Con `false`, no se ejecuta la evaluación automática y `validation` llega como `null`                                                                                                                                                                                                                                                                                              |
+| `provider`     | —           | Usa otro proveedor solo en esta petición: `anthropic`, `openai` o `gemini`. Su API key tiene que estar en el `.env` del servidor; si no, devuelve 422 indicando la variable que falta (nunca su valor), sin llamar al LLM. Sin `model`, se usa el modelo por defecto del proveedor: `LLM_MODEL` si es el proveedor configurado y, si no, el primero de su lista o el del catálogo |
+| `model`        | —           | Usa otro modelo solo en esta petición. Tiene que ser uno de los modelos que ofrece el proveedor de la petición (`provider` o, si no se indica, el configurado): los de su lista en `.env` o, si está vacía, todos los de su catálogo (ver [Proveedores y modelos](#proveedores-y-modelos)). Cualquier otro valor devuelve 422 con los modelos permitidos, sin llamar al LLM       |
+| `use_cache`    | `true`      | Con `false`, no se consulta la [caché de respuestas](#caché-de-respuestas): se llama siempre al LLM y la estimación nueva sustituye a la guardada. Sin caché configurada no tiene efecto                                                                                                                                                                                          |
 
 La respuesta incluye `use_examples`, el `provider` y el `model` que se han usado, así que dos respuestas se pueden comparar sin perder de vista qué opciones produjo cada una.
 
@@ -451,13 +473,25 @@ curl -s http://localhost:8000/api/v1/config | jq
     {
       "name": "anthropic",
       "default_model": "claude-haiku-4-5",
-      "models": ["claude-haiku-4-5", "claude-haiku-5-5"],
+      "models": [
+        "claude-haiku-4-5",
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5",
+        "claude-opus-5-5"
+      ],
       "fallbacks": [{ "provider": "openai", "model": "gpt-4o-mini" }]
     },
     {
       "name": "openai",
       "default_model": "gpt-4o-mini",
-      "models": ["gpt-4o-mini", "gpt-6-luna"],
+      "models": [
+        "gpt-4o-mini",
+        "gpt-6-luna",
+        "gpt-6.2-sol",
+        "gpt-6.1-sol",
+        "gpt-6.2-astra"
+      ],
       "fallbacks": [{ "provider": "anthropic", "model": "claude-haiku-4-5" }]
     }
   ],
@@ -465,7 +499,7 @@ curl -s http://localhost:8000/api/v1/config | jq
 }
 ```
 
-`providers` solo incluye los proveedores con API key configurada (el configurado primero), cada uno con su modelo por defecto, los modelos que puede pedir una petición y su lista de [respaldos](#proveedores-de-respaldo). `cache_enabled` indica si hay `REDIS_URL`; para saber si Redis responde, está `GET /health`.
+`providers` solo incluye los proveedores con API key configurada (el configurado primero), cada uno con su modelo por defecto, los modelos que puede pedir una petición (en el orden de su lista en `.env`) y su lista de [respaldos](#proveedores-de-respaldo). `cache_enabled` indica si hay `REDIS_URL`; para saber si Redis responde, está `GET /health`.
 
 ```bash
 curl -s http://localhost:8000/api/v1/context | jq '.system_prompts | keys, (.with_examples | length)'
@@ -540,7 +574,7 @@ docker compose down -v   # o borrar todo, incluido el volumen de Redis
 
 Si el proveedor falla por un motivo que otro proveedor puede resolver, el servicio prueba con los demás proveedores configurados, en orden. Está desactivado por defecto.
 
-**Activarlo.** Define `LLM_PROVIDERS` en `.env` con los proveedores en orden de preferencia, por ejemplo `LLM_PROVIDERS=anthropic,openai`. `LLM_PROVIDER` sigue siendo el principal y tiene que estar en la lista, y cada proveedor de la lista necesita su API key (si falta, la aplicación no arranca y el error nombra la variable). Cada proveedor usa su modelo por defecto: `LLM_MODEL` para el configurado y el del catálogo para los demás (`claude-haiku-4-5`, `gpt-4o-mini`).
+**Activarlo.** Define `LLM_PROVIDERS` en `.env` con los proveedores en orden de preferencia, por ejemplo `LLM_PROVIDERS=anthropic,openai`. `LLM_PROVIDER` sigue siendo el principal y tiene que estar en la lista, y cada proveedor de la lista necesita su API key (si falta, la aplicación no arranca y el error nombra la variable). Cada proveedor usa su modelo por defecto: `LLM_MODEL` para el configurado y, para los demás, el primero de su lista (`ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`) o, si está vacía, el del catálogo (`claude-haiku-4-5`, `gpt-4o-mini`, `gemini-3.5-flash-lite`).
 
 **Qué orden sigue cada petición.** La lista sin el proveedor que usa la petición, manteniendo el orden configurado:
 
@@ -856,3 +890,4 @@ El código se desarrolla con [OpenSpec](https://github.com/Fission-AI/OpenSpec):
 | Extra    | Proveedores de respaldo en orden (`LLM_PROVIDERS`)                | Hecho  |
 | Extra    | Endpoint de _streaming_ (SSE) y configuración para otros clientes | Hecho  |
 | Extra    | El chat usa la API como cualquier otro cliente                    | Hecho  |
+| Extra    | Gemini como tercer proveedor y modelos por gama en `.env`         | Hecho  |

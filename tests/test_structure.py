@@ -75,6 +75,10 @@ def test_env_example_has_only_empty_values():
         "REDIS_PASSWORD",
         "CACHE_TTL_SECONDS",
         "ESTIMATOR_API_BASE_URL",  # read only by the chat (api_client.ChatSettings)
+        "GEMINI_API_KEY",
+        "ANTHROPIC_MODELS",
+        "OPENAI_MODELS",
+        "GEMINI_MODELS",
     }
     found = {}
     for line in (REPO_ROOT / ".env.example").read_text().splitlines():

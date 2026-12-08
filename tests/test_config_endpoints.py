@@ -1,5 +1,7 @@
 """GET /api/v1/config and GET /api/v1/context (spec: config-endpoints)."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -10,6 +12,7 @@ from app.routers.estimations import settings_dependency
 from app.services.llm_service import build_system_prompt
 from helpers import (
     FAKE_ANTHROPIC_KEY,
+    FAKE_GEMINI_KEY,
     FAKE_OPENAI_KEY,
     FAKE_REDIS_PASSWORD,
     FAKE_REDIS_URL,
@@ -32,6 +35,16 @@ def get(fake_llm):
     app.dependency_overrides.clear()
 
 
+ANTHROPIC_MODELS = [
+    "claude-haiku-4-5",
+    "claude-haiku-5-5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-opus-5-5",
+]
+OPENAI_MODELS = ["gpt-4o-mini", "gpt-6-luna", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.2-astra"]
+
+
 def both_keys(**overrides):
     return make_settings(openai_api_key=SecretStr(FAKE_OPENAI_KEY), **overrides)
 
@@ -49,7 +62,7 @@ def test_one_provider(get):
     assert anthropic == {
         "name": "anthropic",
         "default_model": "claude-haiku-4-5",
-        "models": ["claude-haiku-4-5", "claude-haiku-5-5"],
+        "models": ANTHROPIC_MODELS,
         "fallbacks": [],
     }
 
@@ -62,7 +75,7 @@ def test_both_providers_with_fallback(get):
     assert anthropic["fallbacks"] == [{"provider": "openai", "model": "gpt-4o-mini"}]
     assert openai["fallbacks"] == [{"provider": "anthropic", "model": "claude-haiku-4-5"}]
     assert openai["default_model"] == "gpt-4o-mini"
-    assert openai["models"] == ["gpt-4o-mini", "gpt-6-luna"]
+    assert openai["models"] == OPENAI_MODELS
 
 
 def test_both_keys_without_fallback(get):
@@ -142,3 +155,23 @@ def test_routes_in_openapi():
         operation = schema["paths"][path]["get"]
         assert operation["tags"] == ["config"] and operation["summary"]
         assert "$ref" in operation["responses"]["200"]["content"]["application/json"]["schema"]
+
+
+def test_three_providers(get):
+    settings = make_settings(
+        llm_provider="gemini",
+        gemini_api_key=SecretStr(FAKE_GEMINI_KEY),
+        openai_api_key=SecretStr(FAKE_OPENAI_KEY),
+    )
+    body = get("/config", settings).json()
+    assert (body["provider"], body["model"]) == ("gemini", "gemini-3.5-flash-lite")
+    assert [p["name"] for p in body["providers"]] == ["gemini", "anthropic", "openai"]
+    assert body["providers"][0]["models"][0] == "gemini-3.5-flash-lite"
+    assert FAKE_GEMINI_KEY not in json.dumps(body)
+
+
+def test_models_follow_the_list(get):
+    body = get("/config", both_keys(openai_models=["gpt-6.2-sol", "gpt-4o-mini"])).json()
+    openai = body["providers"][1]
+    assert openai["default_model"] == "gpt-6.2-sol"
+    assert openai["models"] == ["gpt-6.2-sol", "gpt-4o-mini"]
