@@ -12,7 +12,7 @@ When `LLM_PROVIDERS` lists more than one provider (see `app-config`), every esti
 
 - `LLM_PROVIDERS` with the request's provider removed (the provider it uses: `LLM_PROVIDER`, or the request's `provider` override);
 - the configured order kept;
-- each entry using that provider's default model: `LLM_MODEL` for the configured provider, the catalog default (`DEFAULT_MODELS`) for any other.
+- each entry using that provider's default model: `LLM_MODEL` for the configured provider; for any other, the first entry of its model list (`ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`), or the catalog default (`DEFAULT_MODELS`) when the list is empty.
 
 The list SHALL apply also when the request overrides `provider` or `model`. Without `LLM_PROVIDERS`, or with a single provider, the list SHALL be empty and no request SHALL fall back.
 
@@ -23,8 +23,13 @@ The list SHALL apply also when the request overrides `provider` or `model`. With
 
 #### Scenario: Request on a later provider
 
-- **WHEN** `LLM_PROVIDERS=anthropic,openai` (and, once registered, `gemini` third) and a request with `provider` `openai` fails with a 529
-- **THEN** its fallback list starts with `anthropic` (with `LLM_MODEL`), followed by the remaining providers in the configured order
+- **WHEN** `LLM_PROVIDERS=anthropic,openai,gemini` and a request with `provider` `openai` fails with a 529
+- **THEN** its fallback list is `anthropic` (with `LLM_MODEL`), then `gemini` (with its default model)
+
+#### Scenario: Fallback uses the list's default
+
+- **WHEN** `LLM_PROVIDERS=anthropic,gemini`, `GEMINI_MODELS=gemini-4-hydrogen` and a request on Anthropic fails with a 529
+- **THEN** the service falls back to Gemini with `gemini-4-hydrogen`
 
 #### Scenario: Request with its own model
 

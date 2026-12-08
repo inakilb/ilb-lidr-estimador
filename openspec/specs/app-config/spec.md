@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines how the estimator service loads its configuration: the sources and their precedence, the defaults (Anthropic as the default provider, and a model that follows the provider), value validation, the optional provider order for fallback (`LLM_PROVIDERS`), the optional response cache settings (Redis URL without credentials, separate user and password, TTL), how API keys and the Redis password are kept secret, cached access through `get_settings()`, and the committed `.env.example` template.
+Defines how the estimator service loads its configuration: the sources and their precedence, the defaults (Anthropic as the default provider, and a model that follows the provider), value validation, the optional provider order for fallback (`LLM_PROVIDERS`), the per-provider model lists (`ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`), the optional response cache settings (Redis URL without credentials, separate user and password, TTL), how API keys and the Redis password are kept secret, cached access through `get_settings()`, and the committed `.env.example` template.
 
 ## Requirements
 
@@ -22,7 +22,7 @@ Defines how the estimator service loads its configuration: the sources and their
 
 ### Requirement: Defaults
 
-When a variable is unset or set to an empty value, the settings SHALL use these defaults: `LLM_PROVIDER=anthropic`, `APP_ENV=development`, `LOG_LEVEL=DEBUG`. When `LLM_MODEL` is unset or empty, it SHALL default to the provider's economy model: `gpt-4o-mini` for `openai` and `claude-haiku-4-5` for `anthropic`. API keys SHALL have no default.
+When a variable is unset or set to an empty value, the settings SHALL use these defaults: `LLM_PROVIDER=anthropic`, `APP_ENV=development`, `LOG_LEVEL=DEBUG`. When `LLM_MODEL` is unset or empty, it SHALL default to the first entry of the configured provider's model list (`ANTHROPIC_MODELS`, `OPENAI_MODELS` or `GEMINI_MODELS`). When that list is empty too, it defaults to the provider's catalog default: `claude-haiku-4-5` for `anthropic`, `gpt-4o-mini` for `openai` and `gemini-3.5-flash-lite` for `gemini`. API keys SHALL have no default.
 
 #### Scenario: Only the Anthropic key is set
 
@@ -37,21 +37,31 @@ When a variable is unset or set to an empty value, the settings SHALL use these 
 #### Scenario: Model follows the provider
 
 - **WHEN** `LLM_PROVIDER=openai`, `OPENAI_API_KEY` is set and `LLM_MODEL` is unset
-- **THEN** model is `gpt-4o-mini`
+- **THEN** model is `gpt-4o-mini`; with `LLM_PROVIDER=gemini` and `GEMINI_API_KEY`, model is `gemini-3.5-flash-lite`
+
+#### Scenario: Model follows the provider's list
+
+- **WHEN** `LLM_PROVIDER=openai`, `OPENAI_API_KEY` is set, `OPENAI_MODELS=gpt-6.2-sol,gpt-4o-mini` and `LLM_MODEL` is unset
+- **THEN** model is `gpt-6.2-sol`
 
 #### Scenario: Explicit model wins
 
 - **WHEN** `LLM_MODEL=claude-sonnet-4-5` is set
-- **THEN** model is `claude-sonnet-4-5` regardless of the provider default
+- **THEN** model is `claude-sonnet-4-5` regardless of the provider default and list
 
 ### Requirement: Value validation
 
-`LLM_PROVIDER` SHALL accept only `openai` or `anthropic`. `LOG_LEVEL` SHALL accept only `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. The API key of the selected provider SHALL be required. An explicitly set `LLM_MODEL` that clearly belongs to the other provider SHALL be rejected: a `claude-` model with `openai`, or a `gpt-` or `o<digit>` model with `anthropic`. Model names that match neither pattern SHALL be accepted. Any violation SHALL raise a validation error that names the offending variable.
+`LLM_PROVIDER` SHALL accept only `anthropic`, `openai` or `gemini`. `LOG_LEVEL` SHALL accept only `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. The API key of the selected provider SHALL be required (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`). An explicitly set `LLM_MODEL` that clearly belongs to another provider SHALL be rejected: a model matching another provider's pattern (`claude-`, `gpt-` or `o<digit>`, `gemini-`). Model names that match no pattern SHALL be accepted. Any violation SHALL raise a validation error that names the offending variable.
 
 #### Scenario: Unknown provider
 
-- **WHEN** `LLM_PROVIDER=gemini`
+- **WHEN** `LLM_PROVIDER=mistral`
 - **THEN** loading the settings fails with an error mentioning `LLM_PROVIDER`
+
+#### Scenario: Gemini selected
+
+- **WHEN** `LLM_PROVIDER=gemini` and `GEMINI_API_KEY` is set
+- **THEN** settings load with model `gemini-3.5-flash-lite`; without `GEMINI_API_KEY`, loading fails with an error mentioning `GEMINI_API_KEY`
 
 #### Scenario: Missing key for the selected provider
 
@@ -60,12 +70,12 @@ When a variable is unset or set to an empty value, the settings SHALL use these 
 
 #### Scenario: Key of the other provider not required
 
-- **WHEN** `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY` is set and `OPENAI_API_KEY` is unset
+- **WHEN** `LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY` is set and `OPENAI_API_KEY` and `GEMINI_API_KEY` are unset
 - **THEN** settings load successfully
 
 #### Scenario: Model from the other provider
 
-- **WHEN** `LLM_PROVIDER=openai`, `OPENAI_API_KEY` is set and `LLM_MODEL=claude-haiku-4-5`
+- **WHEN** `LLM_PROVIDER=openai`, `OPENAI_API_KEY` is set and `LLM_MODEL=claude-haiku-4-5` (or `gemini-4-carbon`)
 - **THEN** loading the settings fails with an error mentioning `LLM_MODEL` and `LLM_PROVIDER`
 
 #### Scenario: Unrecognized model name accepted
@@ -103,12 +113,21 @@ The settings SHALL be obtained through a `get_settings()` function that builds t
 
 ### Requirement: Environment template and ignored secrets file
 
-The repository SHALL contain a committed `.env.example` listing all seven variables with empty values. `.env` SHALL be listed in `.gitignore`.
+The repository SHALL contain a committed `.env.example` listing every setting with an empty value:
+
+- the API keys `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY`;
+- `LLM_PROVIDER`, `LLM_MODEL` and `LLM_PROVIDERS`;
+- the model lists `ANTHROPIC_MODELS`, `OPENAI_MODELS` and `GEMINI_MODELS`;
+- `APP_ENV`, `LOG_LEVEL` and `CORS_ALLOWED_ORIGINS`;
+- `REDIS_URL`, `REDIS_USERNAME`, `REDIS_PASSWORD` and `CACHE_TTL_SECONDS`;
+- the chat's `ESTIMATOR_API_BASE_URL`.
+
+`.env` SHALL be listed in `.gitignore`.
 
 #### Scenario: Template is complete
 
 - **WHEN** `.env.example` is read
-- **THEN** it defines `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `LLM_PROVIDER`, `LLM_MODEL`, `APP_ENV`, `LOG_LEVEL` and `CORS_ALLOWED_ORIGINS`, each with an empty value
+- **THEN** it defines exactly the variables above, each with an empty value
 
 #### Scenario: .env is ignored
 
@@ -160,16 +179,16 @@ The settings SHALL include:
 
 ### Requirement: Provider order
 
-The settings SHALL include `LLM_PROVIDERS`: the providers in fallback order, comma-separated (for example `anthropic,openai`), spaces around names ignored. Empty or unset means only `LLM_PROVIDER`, with no fallback (the default).
+The settings SHALL include `LLM_PROVIDERS`: the providers in fallback order, comma-separated (for example `anthropic,openai,gemini`), spaces around names ignored. Empty or unset means only `LLM_PROVIDER`, with no fallback (the default).
 
 When set:
 
-- every name SHALL be a registered provider (`anthropic` or `openai` today);
+- every name SHALL be a registered provider (`anthropic`, `openai` or `gemini`);
 - no name SHALL appear twice;
 - `LLM_PROVIDER` SHALL be in the list;
 - every listed provider's API key SHALL be set.
 
-Each provider uses its default model: `LLM_MODEL` for `LLM_PROVIDER`, the catalog default for the others.
+Each provider uses its default model: `LLM_MODEL` for `LLM_PROVIDER`, the first entry of its model list (or its catalog default when the list is empty) for the others.
 
 Each broken rule SHALL be a configuration error that names the variable (`llm_providers`, or the missing `<PROVIDER>_API_KEY`), never a value. `.env.example` SHALL list `LLM_PROVIDERS` with an empty value and a comment.
 
@@ -180,8 +199,8 @@ Each broken rule SHALL be a configuration error that names the variable (`llm_pr
 
 #### Scenario: Ordered list
 
-- **WHEN** `LLM_PROVIDER=anthropic`, `LLM_PROVIDERS=anthropic, openai` and both keys are set
-- **THEN** the provider order is `anthropic`, `openai`
+- **WHEN** `LLM_PROVIDER=anthropic`, `LLM_PROVIDERS=anthropic, openai, gemini` and the three keys are set
+- **THEN** the provider order is `anthropic`, `openai`, `gemini`
 
 #### Scenario: Primary not in the list
 
@@ -190,10 +209,42 @@ Each broken rule SHALL be a configuration error that names the variable (`llm_pr
 
 #### Scenario: Unknown or repeated provider
 
-- **WHEN** `LLM_PROVIDERS=anthropic,gemini` (not registered yet) or `LLM_PROVIDERS=anthropic,anthropic`
+- **WHEN** `LLM_PROVIDERS=anthropic,mistral` or `LLM_PROVIDERS=anthropic,anthropic`
 - **THEN** loading the settings fails with an error naming `llm_providers`
 
 #### Scenario: Listed provider without a key
 
-- **WHEN** `LLM_PROVIDERS=anthropic,openai` and `OPENAI_API_KEY` is not set
-- **THEN** loading the settings fails with an error naming `OPENAI_API_KEY`
+- **WHEN** `LLM_PROVIDERS=anthropic,gemini` and `GEMINI_API_KEY` is not set
+- **THEN** loading the settings fails with an error naming `GEMINI_API_KEY`
+
+### Requirement: Model lists per provider
+
+The settings SHALL include `ANTHROPIC_MODELS`, `OPENAI_MODELS` and `GEMINI_MODELS`: the models offered for each provider, comma-separated, spaces around names ignored, repeated names kept once.
+
+When a list is set:
+
+- every entry SHALL be a catalog model of that provider. Otherwise loading the settings fails with an error naming the variable and the entry, for example `anthropic_models: 'gpt-6-luna' is not an anthropic model in the catalog`;
+- its first entry SHALL be the provider's default model, unless `LLM_MODEL` sets the configured provider's default;
+- the list, in its order, is what the provider offers: the models a request may name for it, and the models `/config` and the chat show.
+
+When a list is empty or unset, the provider offers all of its catalog models, in catalog order with the catalog default first, and its default model is the catalog default (`DEFAULT_MODELS`). A list SHALL NOT require that provider's API key: models of a provider without a key are simply never used. `.env.example` SHALL list the three variables with empty values and a comment.
+
+#### Scenario: List sets default and order
+
+- **WHEN** `ANTHROPIC_MODELS=claude-sonnet-5-5, claude-haiku-4-5` and `LLM_MODEL` is unset
+- **THEN** the Anthropic default model is `claude-sonnet-5-5` and the Anthropic models offered are `claude-sonnet-5-5`, `claude-haiku-4-5`
+
+#### Scenario: Unknown or foreign model in a list
+
+- **WHEN** `OPENAI_MODELS=gpt-6-luna,claude-haiku-4-5` or `GEMINI_MODELS=gemini-9-ultra`
+- **THEN** loading the settings fails with an error naming the variable and the offending entry, never an API key
+
+#### Scenario: Empty list offers the catalog
+
+- **WHEN** `GEMINI_MODELS` is unset
+- **THEN** Gemini offers its five catalog models with `gemini-3.5-flash-lite` first
+
+#### Scenario: LLM_MODEL overrides the list's default
+
+- **WHEN** `LLM_PROVIDER=anthropic`, `ANTHROPIC_MODELS=claude-haiku-4-5,claude-opus-5-5` and `LLM_MODEL=claude-opus-5-5`
+- **THEN** the Anthropic default model is `claude-opus-5-5`, offered first, followed by `claude-haiku-4-5`
