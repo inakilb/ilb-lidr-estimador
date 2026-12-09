@@ -69,7 +69,7 @@ The response SHALL NOT contain any API key, key variable name, Redis URL, userna
 `GET /api/v1/context` SHALL return 200 with:
 
 - `system_prompts`: an object with `with_examples` and `without_examples`, exactly the two system prompts `build_system_prompt()` builds;
-- `examples`: the `ESTIMATION_EXAMPLES` entries, in order, each with `meeting_summary` and `estimation`.
+- `examples`: the examples of the default prompt version (`load_examples()`, see `prompt-templates`), in order, each with `meeting_summary` and `estimation`.
 
 #### Scenario: Prompts match what the LLM receives
 
@@ -79,7 +79,7 @@ The response SHALL NOT contain any API key, key variable name, Redis URL, userna
 #### Scenario: Examples listed
 
 - **WHEN** a client requests `GET /api/v1/context`
-- **THEN** `examples` has as many entries as `ESTIMATION_EXAMPLES`, with the same summaries and estimations
+- **THEN** `examples` has as many entries as `load_examples()`, with the same summaries and estimations, in the same order
 
 ### Requirement: Config endpoints documented
 
