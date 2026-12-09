@@ -15,8 +15,11 @@ REQUIRED_PATHS = [
     "app/routers/estimations.py",
     "app/services/__init__.py",
     "app/services/llm_service.py",
-    "app/context/__init__.py",
-    "app/context/examples.py",
+    "app/prompts/__init__.py",
+    "app/prompts/loader.py",
+    "app/prompts/estimation/v1/system.j2",
+    "app/prompts/estimation/v1/user.j2",
+    "app/prompts/estimation/v1/examples.j2",
     ".env.example",
     ".gitignore",
     "pyproject.toml",
@@ -24,12 +27,17 @@ REQUIRED_PATHS = [
     "README.md",
 ]
 
-PACKAGES = ["app", "app/routers", "app/services", "app/context"]
+PACKAGES = ["app", "app/routers", "app/services", "app/prompts"]
 
 
 @pytest.mark.parametrize("path", REQUIRED_PATHS)
 def test_required_path_exists(path):
     assert (REPO_ROOT / path).is_file(), f"missing required file: {path}"
+
+
+def test_session_2_context_package_removed():
+    # Session 4 layout: the examples live in app/prompts/estimation/v1/examples.j2.
+    assert not (REPO_ROOT / "app" / "context").exists()
 
 
 @pytest.mark.parametrize("package", PACKAGES)
@@ -41,8 +49,8 @@ def test_every_package_has_init(package):
 
 def test_required_modules_import():
     import app.config
-    import app.context.examples
     import app.main
+    import app.prompts.loader
     import app.routers.estimations
     import app.services.llm_service  # noqa: F401
 

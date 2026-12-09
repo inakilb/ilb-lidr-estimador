@@ -6,8 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from app.context.examples import ESTIMATION_EXAMPLES
 from app.main import app
+from app.prompts.loader import load_examples
 from app.routers.estimations import settings_dependency
 from app.services.llm_service import build_system_prompt
 from helpers import (
@@ -136,8 +136,7 @@ def test_prompts_match_what_the_llm_receives(get):
 def test_examples_listed(get):
     examples = get("/context", make_settings()).json()["examples"]
     assert examples == [
-        {"meeting_summary": e["meeting_summary"], "estimation": e["estimation"]}
-        for e in ESTIMATION_EXAMPLES
+        {"meeting_summary": e.meeting_summary, "estimation": e.estimation} for e in load_examples()
     ]
 
 

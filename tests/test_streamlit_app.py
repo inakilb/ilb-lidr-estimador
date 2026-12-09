@@ -19,8 +19,8 @@ from streamlit.runtime.scriptrunner_utils.exceptions import StopException
 from streamlit.testing.v1 import AppTest
 
 import api_client
-from app.context.examples import ESTIMATION_EXAMPLES
 from app.main import app as api_app
+from app.prompts.loader import load_examples
 from app.schemas.estimation import MAX_TRANSCRIPTION_CHARS
 from app.services import llm_service
 from helpers import (
@@ -459,8 +459,8 @@ def test_sidebar_on_first_load(configured):
     (code,) = at.sidebar.code
     assert code.value == llm_service.build_system_prompt()
     examples = [x for x in at.sidebar.expander if not x.label.startswith("Ver el prompt")]
-    assert len(examples) == len(ESTIMATION_EXAMPLES)
-    assert f"Contexto CAG ({len(ESTIMATION_EXAMPLES)} ejemplos)" in text
+    assert len(examples) == len(load_examples())
+    assert f"Contexto CAG ({len(load_examples())} ejemplos)" in text
     (info,) = at.sidebar.info
     assert "Todavía no hay ninguna estimación" in info.value
     assert not at.sidebar.metric
@@ -469,9 +469,9 @@ def test_sidebar_on_first_load(configured):
 def test_examples_shown_in_full(configured):
     at = run_app()
     examples = [x for x in at.sidebar.expander if not x.label.startswith("Ver el prompt")]
-    for expander, example in zip(examples, ESTIMATION_EXAMPLES, strict=True):
-        assert expander.caption[0].value == example["meeting_summary"]
-        assert expander.markdown[0].value == example["estimation"]
+    for expander, example in zip(examples, load_examples(), strict=True):
+        assert expander.caption[0].value == example.meeting_summary
+        assert expander.markdown[0].value == example.estimation
 
 
 def test_metrics_after_an_estimation(configured, fake_anthropic):

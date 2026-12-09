@@ -41,14 +41,22 @@ app/
 │   ├── __init__.py
 │   ├── estimation.py    # Modelos Pydantic de la petición, la respuesta y los eventos SSE
 │   ├── limits.py        # Límites de longitud de la transcripción (los usa también el chat)
-│   └── config.py        # Modelos de /api/v1/config y /api/v1/context
+│   ├── config.py        # Modelos de /api/v1/config y /api/v1/context
+│   ├── results.py       # Datos de una estimación (resultado, evaluación, respaldo, caché)
+│   ├── providers.py     # Datos de las llamadas a los proveedores
+│   └── prompts.py       # Un ejemplo CAG leído de las plantillas
 ├── services/
 │   ├── __init__.py
-│   ├── llm_service.py   # Construcción del prompt y llamada al LLM
+│   ├── llm_service.py   # Llamada al LLM (el prompt sale de las plantillas)
 │   └── cache.py         # Caché de respuestas en Redis (opcional, REDIS_URL)
-└── context/
+└── prompts/
     ├── __init__.py
-    └── examples.py      # Ejemplos de estimaciones previas (few-shot)
+    ├── loader.py        # Renderiza las plantillas Jinja2 y lee los ejemplos
+    └── estimation/
+        └── v1/          # Versión 1 del prompt
+            ├── system.j2    # Rol, reglas, formato de salida y tratamiento de la transcripción
+            ├── examples.j2  # Los 7 ejemplos de estimaciones previas (few-shot)
+            └── user.j2      # Bloque que envuelve la transcripción
 streamlit_app.py         # Interfaz de chat (Streamlit), cliente de la API: streamlit run streamlit_app.py
 api_client.py            # Cliente HTTP de la API para el chat (configuración, contexto y streaming SSE)
 .streamlit/config.toml   # Configuración de Streamlit (sin secretos)
@@ -204,7 +212,7 @@ La configuración se carga desde las variables de entorno y desde el archivo `.e
 
 ## Contexto (ejemplos)
 
-`app/context/examples.py` contiene `ESTIMATION_EXAMPLES`: 7 estimaciones ficticias que se inyectan en el system prompt como ejemplos _few-shot_. Son todo el "conocimiento" del sistema. Ocupan unos 6.000 tokens.
+`app/prompts/estimation/v1/examples.j2` contiene 7 estimaciones ficticias que se inyectan en el system prompt como ejemplos _few-shot_. Son todo el "conocimiento" del sistema. Ocupan unos 6.000 tokens. Forman parte de la versión `v1` del prompt (ver [Plantillas de prompt](#plantillas-de-prompt)): una versión futura puede llevar otros ejemplos. Hasta la sesión 3 estaban en `app/context/examples.py`, que ya no existe.
 
 | #   | Proyecto                                                             | Total            | Duración  |
 | --- | -------------------------------------------------------------------- | ---------------- | --------- |
@@ -222,6 +230,22 @@ Los tres primeros vienen del material del curso, corregidos. Todos siguen las mi
 - Tarifa única de 62,5 €/h, contingencia del 15 % y precios sin IVA.
 - Duración en semanas = horas totales / (FTE × 30 h productivas por semana), redondeado hacia arriba.
 - Secciones: desglose de tareas, totales, supuestos, fuera de alcance, riesgos, equipo recomendado y duración.
+
+## Plantillas de prompt
+
+Desde la sesión 4, el prompt no está en el código: vive en plantillas Jinja2 versionadas, en `app/prompts/estimation/<versión>/`, y `app/prompts/loader.py` es lo único que las lee.
+
+| Plantilla     | Contenido                                                                                                             |
+| ------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `system.j2`   | Rol de estimador, reglas, formato de salida en español, qué hacer si falta información y cómo tratar la transcripción |
+| `examples.j2` | Los ejemplos CAG, como texto (sin sintaxis de Jinja). `system.j2` los incluye salvo con `use_examples: false`         |
+| `user.j2`     | El bloque `<transcription>` que envuelve la transcripción                                                             |
+
+- **Versiones.** Una versión no se edita para cambiar su comportamiento: los cambios (otras instrucciones, otros ejemplos) van en una carpeta nueva (`v2/`). Los nombres válidos son `v1`, `v2`…, y la carpeta debe existir; cualquier otro nombre se rechaza antes de leer ningún fichero. Hoy el servicio usa siempre `v1`.
+- **Render estricto.** Si una plantilla usa una variable que no recibe, falla con un error (`StrictUndefined`) en lugar de dejar un hueco. No se escapa nada: es un prompt, no HTML.
+- **`v1` es el prompt de antes, byte a byte.** `tests/fixtures/prompts/v1/` guarda el prompt que construía el código antes de las plantillas, y los tests comparan con él. Así no cambiaron las claves de la caché de respuestas ni la caché del prompt de los proveedores (una estimación cacheada antes del cambio siguió siendo un acierto después). Si un test de estas instantáneas falla, es que se ha editado `v1`: crea una versión nueva.
+- **Los ejemplos como lista.** `load_examples()` vuelve a leer los ejemplos de `examples.j2` (para `GET /api/v1/context`, el panel del chat y los tests). Si el fichero no tiene la estructura esperada (`<example index="N">` con `<meeting_summary>` y `<estimation>`, índices 1, 2, 3…), falla indicando la versión. Los tests de los ejemplos (secciones, aritmética, duración) se ejecutan sobre lo que lee.
+- **Desde Python:** `render_estimation_prompt(request)` devuelve `(system, user)` para un `EstimationRequest`; `render_system_prompt(use_examples)` y `render_user_message(transcription)` devuelven cada mensaje por separado.
 
 ## Servicio LLM
 
@@ -793,7 +817,7 @@ Para actualizar LiteLLM: lee las notas de la versión, comprueba que no hay avis
 ## Tests y CI
 
 ```bash
-uv run pytest            # 516 tests, unos 20 segundos
+uv run pytest            # 721 tests, unos 30 segundos
 uv run ruff check .      # linter
 uv run ruff format .     # formatea el código (en CI se comprueba con --check)
 ```
@@ -807,7 +831,9 @@ Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: ca
 | `tests/test_structure.py`       | La estructura del curso, las dependencias, que `.env` esté en `.gitignore` y que `.env.example` no tenga valores                                                     |
 | `tests/test_config.py`          | Carga desde `.env` y desde el entorno, valores por defecto, validaciones y que las claves no se muestren                                                             |
 | `tests/test_model_catalog.py`   | Catálogo de modelos: proveedor, precios, opciones de petición y modelo por defecto de cada proveedor                                                                 |
-| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos                                                                                                           |
+| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos de `examples.j2`                                                                                          |
+| `tests/test_prompts.py`         | Plantillas de prompt: instantáneas de `v1`, render estricto, versiones válidas y no válidas, y lectura de los ejemplos                                               |
+| `tests/test_schemas.py`         | Que las clases de datos estén en `app/schemas/` y que importar el contrato de la API no cargue ningún servicio                                                       |
 | `tests/test_llm_service.py`     | Prompt (con y sin ejemplos), peticiones a cada proveedor y modelo, caché, tokens, coste, opciones y errores                                                          |
 | `tests/test_evaluation.py`      | Evaluación automática: cada regla, con salidas reales y casos sintéticos                                                                                             |
 | `tests/test_estimations.py`     | Validación de la petición, opciones, respuesta y códigos de error HTTP del endpoint                                                                                  |

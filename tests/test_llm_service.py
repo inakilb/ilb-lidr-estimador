@@ -14,7 +14,7 @@ import pytest
 from pydantic import SecretStr
 
 import app.services.llm_service as svc
-from app.context.examples import ESTIMATION_EXAMPLES
+from app.prompts.loader import load_examples
 from app.schemas.providers import ProviderInfo
 from app.schemas.results import FailedAttempt
 from helpers import (
@@ -56,8 +56,8 @@ TRANSCRIPTION = "Necesitamos una web corporativa con blog."
 
 def test_system_prompt_contains_every_example_verbatim():
     prompt = svc.build_system_prompt()
-    for example in ESTIMATION_EXAMPLES:
-        assert example["meeting_summary"] in prompt and example["estimation"] in prompt
+    for example in load_examples():
+        assert example.meeting_summary in prompt and example.estimation in prompt
 
 
 def test_system_prompt_requests_spanish_and_rules():
@@ -418,8 +418,8 @@ def test_openai_result_is_evaluated_too(fake_openai):
 
 def test_prompt_without_examples_keeps_rules_but_no_examples():
     prompt = svc.build_system_prompt(use_examples=False)
-    for example in ESTIMATION_EXAMPLES:
-        assert example["meeting_summary"] not in prompt and example["estimation"] not in prompt
+    for example in load_examples():
+        assert example.meeting_summary not in prompt and example.estimation not in prompt
     assert "<examples>" not in prompt and "example" not in prompt.lower()
     assert all(
         rule in prompt for rule in ["62.5 EUR/h", "15%", "exclude VAT", "30 productive hours"]
@@ -432,7 +432,7 @@ def test_prompt_without_examples_keeps_rules_but_no_examples():
 
 def test_default_prompt_unchanged_by_the_option():
     assert svc.build_system_prompt() == svc.build_system_prompt(use_examples=True)
-    assert svc.build_system_prompt().startswith(svc.INTRO_WITH_EXAMPLES)
+    assert svc.build_system_prompt() == svc.render_system_prompt(True)
 
 
 def test_anthropic_without_examples(fake_anthropic):

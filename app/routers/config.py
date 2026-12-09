@@ -10,7 +10,7 @@ key, a key variable name or a Redis connection detail.
 from fastapi import APIRouter, Depends
 
 from app.config import Settings
-from app.context.examples import ESTIMATION_EXAMPLES
+from app.prompts.loader import load_examples
 from app.routers.estimations import settings_dependency
 from app.schemas.config import (
     ConfigResponse,
@@ -79,5 +79,8 @@ def get_context(settings: Settings = Depends(settings_dependency)) -> ContextRes
             with_examples=build_system_prompt(True),
             without_examples=build_system_prompt(False),
         ),
-        examples=[ExampleEntry(**example) for example in ESTIMATION_EXAMPLES],
+        examples=[
+            ExampleEntry(meeting_summary=e.meeting_summary, estimation=e.estimation)
+            for e in load_examples()
+        ],
     )

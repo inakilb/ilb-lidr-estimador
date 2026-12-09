@@ -82,7 +82,8 @@ def test_key_ignores_evaluate_and_use_cache(redis_fake, fake_anthropic):
 
 def test_prompt_edit_changes_the_key(monkeypatch):
     before = key_for()
-    monkeypatch.setattr(svc, "INSTRUCTIONS", svc.INSTRUCTIONS + "\n- One more rule.")
+    edited = svc.render_system_prompt(True) + "\n- One more rule."
+    monkeypatch.setattr(svc, "render_system_prompt", lambda use_examples=True: edited)
     svc.build_system_prompt.cache_clear()
     assert key_for() != before
 

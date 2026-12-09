@@ -1,0 +1,5 @@
+<transcription>
+Reunión con "Bodegas Ñ & Cía": quieren una tienda online <WooCommerce> con pago por Redsys, envíos con Correos y un blog. Plazo: 8 semanas & presupuesto < 15.000 EUR.
+</transcription>
+
+Estimate the project described in this meeting transcription.
