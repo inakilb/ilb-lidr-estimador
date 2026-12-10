@@ -2,17 +2,17 @@
 
 ## Purpose
 
-Defines the optional per-request parameters of `POST /api/v1/estimate` (from the course's `session_2_live`): `use_examples` (prompt without the CAG examples), `evaluate` (skip the automatic evaluation), `provider` (override `LLM_PROVIDER` with another provider whose API key is configured), `model` (override within the request's provider, catalog models only) and `use_cache` (bypass the response cache and overwrite its entry), with defaults that keep the original behavior.
+Defines the optional per-request parameters of `POST /api/v1/estimate` (from the course's `session_2_live`): `use_examples` (prompt without the CAG examples), `evaluate` (skip the automatic evaluation), `provider` (override `LLM_PROVIDER` with another provider whose API key is configured), `model` (override within the request's provider, catalog models only) and `use_cache` (bypass the response cache and overwrite its entry), with defaults that keep the original behavior; and, since session 4, the three required prompt parameters (`project_type`, `detail_level`, `output_format`).
 
 ## Requirements
 
 ### Requirement: Optional request parameters
 
-`POST /api/v1/estimate` SHALL accept five optional fields besides `transcription`, documented in the OpenAPI schema with their defaults:
+`POST /api/v1/estimate` SHALL accept five optional fields besides `description` and the three prompt parameters (see "Prompt parameters"), documented in the OpenAPI schema with their defaults:
 
 - `use_examples` (boolean, default `true`);
 - `evaluate` (boolean, default `true`);
-- `provider` (`anthropic`, `openai` or null, default `null`);
+- `provider` (`anthropic`, `openai`, `gemini` or null, default `null`);
 - `model` (string or null, default `null`);
 - `use_cache` (boolean, default `true`): read the response cache; with `false`, always call the LLM and overwrite the cached entry (`response-cache`).
 
@@ -20,8 +20,8 @@ A request that sends none of them SHALL behave exactly as before these options e
 
 #### Scenario: Defaults keep the current behavior
 
-- **WHEN** a request sends only `transcription` and no cache is configured
-- **THEN** the system prompt includes the examples, the configured `LLM_PROVIDER` and `LLM_MODEL` are used, and the response includes the evaluation
+- **WHEN** a request sends only `description` and the three prompt parameters, and no cache is configured
+- **THEN** the system prompt includes the examples, the configured `LLM_PROVIDER` and `LLM_MODEL` are used, and the response includes the evaluation when the requested format allows it (see `estimation-evaluation`)
 
 #### Scenario: Options visible in Swagger
 
@@ -123,3 +123,28 @@ With `provider` set (`anthropic`, `openai` or `gemini`), the service SHALL send 
 
 - **WHEN** the request has `provider` `mistral`
 - **THEN** the response is 422 from the request validation, and no LLM is called
+
+### Requirement: Prompt parameters
+
+`EstimationRequest` SHALL require three prompt parameters, defined as `str` enums in `app/schemas/parameters.py`, a module with no dependencies beyond the standard library:
+
+- `project_type` (`ProjectType`): `mobile_app`, `web_saas`, `internal_tool` and `data_pipeline` (the session 4 brief's values), plus `website` and `ecommerce`;
+- `detail_level` (`DetailLevel`): `summary`, `medium`, `detailed`;
+- `output_format` (`OutputFormat`): `phases_table`, `line_items`, `narrative`.
+
+The same module SHALL define the frozen data class `PromptParameters(project_type, detail_level, output_format)` and `DEFAULT_PROMPT_PARAMETERS` (`web_saas`, `detailed`, `phases_table`). The default SHALL NOT apply to API requests; it is used only where no request exists: `GET /api/v1/context` without query parameters, the defaults `GET /api/v1/config` suggests, and the LLM service's keyword default for internal callers. The parameters SHALL reach the prompt (see `prompt-templates`) and SHALL be echoed in the response.
+
+#### Scenario: Values exposed in Swagger
+
+- **WHEN** `/openapi.json` is read
+- **THEN** `EstimationRequest` lists `project_type`, `detail_level` and `output_format` as required, each with its enum values
+
+#### Scenario: Parameters change the prompt
+
+- **WHEN** two requests with the same description differ only in `output_format`
+- **THEN** the system prompts sent to the provider differ in their output format instructions
+
+#### Scenario: Module without dependencies
+
+- **WHEN** `app/schemas/parameters.py` is read
+- **THEN** it imports only from the standard library

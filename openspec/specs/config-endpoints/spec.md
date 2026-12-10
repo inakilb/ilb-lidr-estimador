@@ -30,7 +30,9 @@ Defines the read-only routes for frontends in `app/routers/config.py`: `GET /api
   - `default_model`: the model used when a request sets none;
   - `models`: the models the provider offers, the default first, then the rest in the order of its model list (`ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`), or in catalog order when the list is empty;
   - `fallbacks`: the fallback list of a request on that provider, in order, each entry with `provider` and `model`; empty without `LLM_PROVIDERS`;
-- `cache_enabled`: whether a response cache is configured (`REDIS_URL` set). Redis is not contacted.
+- `cache_enabled`: whether a response cache is configured (`REDIS_URL` set). Redis is not contacted;
+- `prompt_version`: the default prompt version (`v2`);
+- `parameters`: for each prompt parameter (`project_type`, `detail_level`, `output_format`), its `values` in enum order and its `default` from `DEFAULT_PROMPT_PARAMETERS` (see `request-options`), for clients that build a form.
 
 The response SHALL NOT contain any API key, key variable name, Redis URL, username or password.
 
@@ -64,22 +66,38 @@ The response SHALL NOT contain any API key, key variable name, Redis URL, userna
 - **WHEN** `REDIS_URL` is set
 - **THEN** `cache_enabled` is true and no field contains the URL or the credentials
 
+#### Scenario: Parameters listed
+
+- **WHEN** a client requests `GET /api/v1/config`
+- **THEN** `parameters.project_type.values` lists the six project types with `default` `web_saas`, `parameters.detail_level` lists `summary`, `medium`, `detailed` with `default` `detailed`, `parameters.output_format` lists `phases_table`, `line_items`, `narrative` with `default` `phases_table`, and `prompt_version` is `v2`
+
 ### Requirement: Context endpoint
 
-`GET /api/v1/context` SHALL return 200 with:
+`GET /api/v1/context` SHALL accept the optional query parameters `project_type`, `detail_level` and `output_format` (defaults from `DEFAULT_PROMPT_PARAMETERS`; an unknown value is a 422) and SHALL return 200 with:
 
-- `system_prompts`: an object with `with_examples` and `without_examples`, exactly the two system prompts `build_system_prompt()` builds;
+- `system_prompts`: an object with `with_examples` and `without_examples`, exactly the two system prompts `build_system_prompt()` builds for those parameters;
+- `prompt_version` and the three parameters used;
 - `examples`: the examples of the default prompt version (`load_examples()`, see `prompt-templates`), in order, each with `meeting_summary` and `estimation`.
 
 #### Scenario: Prompts match what the LLM receives
 
 - **WHEN** a client requests `GET /api/v1/context`
-- **THEN** `system_prompts.with_examples` equals `build_system_prompt(True)` and `system_prompts.without_examples` equals `build_system_prompt(False)`
+- **THEN** `system_prompts.with_examples` equals `build_system_prompt(True)` and `system_prompts.without_examples` equals `build_system_prompt(False)`, both for `DEFAULT_PROMPT_PARAMETERS`
 
 #### Scenario: Examples listed
 
 - **WHEN** a client requests `GET /api/v1/context`
 - **THEN** `examples` has as many entries as `load_examples()`, with the same summaries and estimations, in the same order
+
+#### Scenario: Prompts for chosen parameters
+
+- **WHEN** a client requests `GET /api/v1/context?project_type=ecommerce&detail_level=summary&output_format=narrative`
+- **THEN** both system prompts are the ones built for those parameters, and the response echoes them
+
+#### Scenario: Unknown parameter value
+
+- **WHEN** a client requests `GET /api/v1/context?output_format=pdf`
+- **THEN** the response is 422
 
 ### Requirement: Config endpoints documented
 

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the automatic evaluation of every generated estimation (`app/services/evaluation.py`): rule checks on the Spanish output with no LLM call, the score and the issues, and verification on real outputs whose slips were first found by hand.
+Defines the automatic evaluation of every generated estimation (`app/services/evaluation.py`): rule checks on the Spanish output with no LLM call, the score and the issues, when it runs (the table format it checks), and verification on real outputs whose slips were first found by hand.
 
 ## Requirements
 
@@ -82,3 +82,17 @@ The repository SHALL contain, under `tests/fixtures/estimations/`, estimations p
 
 - **WHEN** the evaluation runs on each fixture
 - **THEN** the failing checks are exactly the ones listed for that fixture
+
+### Requirement: When the evaluation runs
+
+The service SHALL evaluate an estimation only when the request sets `evaluate` true, `output_format` is `phases_table` and `detail_level` is `medium` or `detailed`: the seven-section format with the task table that `evaluate_estimation()` checks. For any other combination, `evaluation` SHALL be `None` (the response's `validation` `null`) and the service SHALL log `estimation_evaluation_skipped` (INFO) with `output_format` and `detail_level`. A cache hit SHALL follow the same rule.
+
+#### Scenario: Table format evaluated
+
+- **WHEN** an estimation is generated with `output_format` `phases_table`, `detail_level` `detailed` and `evaluate` true
+- **THEN** the response has a `validation` object
+
+#### Scenario: Other formats not evaluated
+
+- **WHEN** an estimation is generated with `output_format` `narrative`, or with `detail_level` `summary`, and `evaluate` true
+- **THEN** `evaluate_estimation` is not called, the response has `validation` null, and `estimation_evaluation_skipped` is logged
