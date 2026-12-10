@@ -10,10 +10,11 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.config import LLMProvider
-from app.schemas.limits import MAX_TRANSCRIPTION_CHARS, MIN_TRANSCRIPTION_CHARS
+from app.schemas.limits import MAX_DESCRIPTION_CHARS, MIN_DESCRIPTION_CHARS
+from app.schemas.parameters import DetailLevel, OutputFormat, ProjectType, PromptParameters
 from app.schemas.results import EstimationEvaluation, EstimationResult
 
-EXAMPLE_TRANSCRIPTION = (
+EXAMPLE_DESCRIPTION = (
     "En la reunión con el equipo de marketing, el cliente explicó que necesita una landing "
     "page con formulario de contacto, integración con su CRM actual (HubSpot), y una sección "
     "de blog con editor WYSIWYG. El plazo ideal sería tenerlo listo en 4 semanas. El diseño "
@@ -25,18 +26,39 @@ EXAMPLE_TRANSCRIPTION = (
 
 
 class EstimationRequest(BaseModel):
-    """Meeting transcription to estimate."""
+    """A project to estimate: its description and the three prompt parameters (session 4)."""
 
-    transcription: str = Field(
+    description: str = Field(
         min_length=1,
-        max_length=MAX_TRANSCRIPTION_CHARS,
+        max_length=MAX_DESCRIPTION_CHARS,
         description=(
-            "Transcription (or summary) of the meeting with the client: at least "
-            f"{MIN_TRANSCRIPTION_CHARS} characters after trimming surrounding whitespace."
+            "Project description, usually the transcription (or a summary) of the meeting with "
+            f"the client: at least {MIN_DESCRIPTION_CHARS} characters after trimming surrounding "
+            "whitespace."
         ),
-        examples=[EXAMPLE_TRANSCRIPTION],
+        examples=[EXAMPLE_DESCRIPTION],
         # The minimum is enforced after trimming (validator below); this only documents it.
-        json_schema_extra={"minLength": MIN_TRANSCRIPTION_CHARS},
+        json_schema_extra={"minLength": MIN_DESCRIPTION_CHARS},
+    )
+    project_type: ProjectType = Field(
+        description="Kind of project; the system prompt names it in the estimator's role.",
+        examples=["website"],
+    )
+    detail_level: DetailLevel = Field(
+        description=(
+            "How deep the estimation goes: summary (breakdown, totals, team and duration only), "
+            "medium (every section, short lists) or detailed (assumptions per phase and at "
+            "least three risks with mitigations)."
+        ),
+        examples=["detailed"],
+    )
+    output_format: OutputFormat = Field(
+        description=(
+            "Shape of the task breakdown: phases_table (a table of tasks ordered by phase), "
+            "line_items (a numbered list) or narrative (prose, one paragraph per phase). The "
+            "automatic evaluation applies only to phases_table with medium or detailed detail."
+        ),
+        examples=["phases_table"],
     )
 
     use_examples: bool = Field(
@@ -81,22 +103,26 @@ class EstimationRequest(BaseModel):
         ),
     )
 
+    @property
+    def parameters(self) -> PromptParameters:
+        """The three prompt parameters, as the service and the prompt loader take them."""
+        return PromptParameters(self.project_type, self.detail_level, self.output_format)
+
     @field_validator("model")
     @classmethod
     def _blank_model_is_none(cls, value: str | None) -> str | None:
         value = value.strip() if value else value
         return value or None
 
-    @field_validator("transcription")
+    @field_validator("description")
     @classmethod
     def _strip_and_require_text(cls, value: str) -> str:
         value = value.strip()
         if not value:
-            raise ValueError("transcription must not be empty or whitespace only")
-        if len(value) < MIN_TRANSCRIPTION_CHARS:
+            raise ValueError("description must not be empty or whitespace only")
+        if len(value) < MIN_DESCRIPTION_CHARS:
             raise ValueError(
-                f"transcription must be at least {MIN_TRANSCRIPTION_CHARS} characters "
-                "(after trimming)"
+                f"description must be at least {MIN_DESCRIPTION_CHARS} characters (after trimming)"
             )
         return value
 
@@ -250,6 +276,10 @@ class EstimationResponse(BaseModel):
     )
     generated_at: datetime = Field(description="When the estimation was generated (UTC).")
     use_examples: bool = Field(description="Whether the system prompt included the examples.")
+    prompt_version: str = Field(description="Prompt version used.", examples=["v2"])
+    project_type: ProjectType = Field(description="The request's project type.")
+    detail_level: DetailLevel = Field(description="The request's detail level.")
+    output_format: OutputFormat = Field(description="The request's output format.")
     llm_duration_ms: float | None = Field(
         description="How long the LLM call took, in milliseconds; null on a response cache hit.",
         examples=[8776.0],
@@ -264,7 +294,8 @@ class EstimationResponse(BaseModel):
     validation: EstimationValidation | None = Field(
         description=(
             "Automatic structural and arithmetic evaluation of the estimation; null when the "
-            "request set evaluate=false."
+            "request set evaluate=false, or when its output format and detail level are not the "
+            "ones the evaluation checks (only phases_table with medium or detailed)."
         )
     )
     cache: CacheInfo = Field(description="Response cache outcome for this request.")
@@ -291,6 +322,10 @@ class EstimationResponse(BaseModel):
             estimated_cost_usd=result.estimated_cost_usd,
             generated_at=datetime.now(UTC),
             use_examples=result.use_examples,
+            prompt_version=result.prompt_version,
+            project_type=result.parameters.project_type,
+            detail_level=result.parameters.detail_level,
+            output_format=result.parameters.output_format,
             llm_duration_ms=result.llm_duration_ms,
             first_token_ms=result.first_token_ms,
             validation=(

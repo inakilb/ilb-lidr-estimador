@@ -21,7 +21,8 @@ from streamlit.testing.v1 import AppTest
 import api_client
 from app.main import app as api_app
 from app.prompts.loader import load_examples
-from app.schemas.estimation import MAX_TRANSCRIPTION_CHARS
+from app.schemas.limits import MAX_DESCRIPTION_CHARS
+from app.schemas.parameters import DetailLevel, OutputFormat, ProjectType, PromptParameters
 from app.services import llm_service
 from helpers import (
     FAKE_ANTHROPIC_KEY,
@@ -243,7 +244,7 @@ def test_too_short_is_rejected_without_llm_call(configured, fake_anthropic):
 
 def test_too_long_is_rejected_without_llm_call(configured, fake_anthropic):
     client = fake_anthropic()
-    at = submit(run_app(), "a" * (MAX_TRANSCRIPTION_CHARS + 1))
+    at = submit(run_app(), "a" * (MAX_DESCRIPTION_CHARS + 1))
     assert not client.calls
     (warning,) = at.chat_message[1].warning
     assert "demasiado larga" in warning.value and "50.000" in warning.value
@@ -558,6 +559,10 @@ def test_stored_metrics_summary(configured, fake_anthropic):
         "llm_duration_ms",
         "first_token_ms",
         "use_examples",
+        "prompt_version",
+        "project_type",
+        "detail_level",
+        "output_format",
         "evaluate",
         "created_at",
         "score",
@@ -925,3 +930,52 @@ def test_gemini_offered_and_used(monkeypatch, fake_gemini):
     assert client.calls[0]["model"] == "gemini/gemini-4-hydrogen"
     assert at.chat_message[1].markdown[0].value == "## Estimación: Gemini"
     assert "gemini" in sidebar_text(at)
+
+
+# --------------------------------------------------------------------------- prompt parameters
+
+
+def parameter_select(at: AppTest, name: str):
+    return at.sidebar.selectbox(key=f"opt_{name}")
+
+
+def test_parameter_selectors_show_their_defaults(configured):
+    at = run_app()
+    assert parameter_select(at, "project_type").value == "web_saas"
+    assert parameter_select(at, "detail_level").value == "detailed"
+    assert parameter_select(at, "output_format").value == "phases_table"
+    assert parameter_select(at, "project_type").label == "Tipo de proyecto"
+    assert parameter_select(at, "output_format").format_func("narrative") == "Narrativo"
+    assert parameter_select(at, "project_type").options == [
+        "App móvil",
+        "SaaS web",
+        "Herramienta interna",
+        "Pipeline de datos",
+        "Web corporativa",
+        "Tienda online",
+    ]
+
+
+def test_selected_parameters_reach_the_api_and_the_prompt(configured, fake_anthropic):
+    client = fake_anthropic(streamed(ESTIMATION_1))
+    at = run_app()
+    parameter_select(at, "project_type").set_value("ecommerce")
+    parameter_select(at, "detail_level").set_value("summary")
+    parameter_select(at, "output_format").set_value("narrative")
+    at.run()
+    chosen = PromptParameters(ProjectType.ECOMMERCE, DetailLevel.SUMMARY, OutputFormat.NARRATIVE)
+    (code,) = at.sidebar.code
+    assert code.value == llm_service.build_system_prompt(True, chosen)
+
+    at = submit(at, TRANSCRIPTION_1)
+    (call,) = client.calls
+    assert call["messages"][0]["content"][0]["text"] == llm_service.build_system_prompt(
+        True, chosen
+    )
+    metrics = at.session_state["turns"][0]["reply"]["metrics"]
+    assert (metrics["project_type"], metrics["detail_level"], metrics["output_format"]) == (
+        "ecommerce",
+        "summary",
+        "narrative",
+    )
+    assert metrics["prompt_version"] == "v2" and metrics["evaluate"] is False

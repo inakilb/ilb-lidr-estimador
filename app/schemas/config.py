@@ -7,6 +7,8 @@ carries an API key, a key variable name or a Redis connection detail.
 
 from pydantic import BaseModel, Field
 
+from app.schemas.parameters import DetailLevel, OutputFormat, ProjectType
+
 
 class FallbackTarget(BaseModel):
     """A provider of the fallback list, with the model it uses."""
@@ -33,6 +35,21 @@ class ProviderOptions(BaseModel):
     )
 
 
+class ParameterOptions(BaseModel):
+    """The values a prompt parameter accepts, in enum order, and the one a form should preselect."""
+
+    values: list[str]
+    default: str
+
+
+class PromptParameterOptions(BaseModel):
+    """Options of the three required prompt parameters of an estimation request."""
+
+    project_type: ParameterOptions
+    detail_level: ParameterOptions
+    output_format: ParameterOptions
+
+
 class ConfigResponse(BaseModel):
     """What a request to the estimation routes may choose, and the configured defaults."""
 
@@ -47,6 +64,11 @@ class ConfigResponse(BaseModel):
     cache_enabled: bool = Field(
         description="Whether a response cache is configured (REDIS_URL set); Redis is not "
         "contacted, see GET /health for whether it answers."
+    )
+    prompt_version: str = Field(description="Default prompt version.", examples=["v2"])
+    parameters: PromptParameterOptions = Field(
+        description="Values of the required prompt parameters, and the default a form should "
+        "preselect (the API itself has no default: requests must send them)."
     )
 
 
@@ -65,7 +87,13 @@ class ExampleEntry(BaseModel):
 
 
 class ContextResponse(BaseModel):
-    """The CAG context: the system prompts and the examples they inject."""
+    """The CAG context: the system prompts for some prompt parameters, and the examples."""
 
-    system_prompts: SystemPrompts
+    prompt_version: str = Field(description="Prompt version of the prompts.", examples=["v2"])
+    project_type: ProjectType
+    detail_level: DetailLevel
+    output_format: OutputFormat
+    system_prompts: SystemPrompts = Field(
+        description="Both system prompts for these prompt parameters."
+    )
     examples: list[ExampleEntry]

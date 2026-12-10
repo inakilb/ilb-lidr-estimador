@@ -101,6 +101,8 @@ def test_estimation_result_fields_and_defaults_unchanged():
         "cache_status",
         "cache_saved",
         "fallback",
+        "prompt_version",
+        "parameters",
     ]
     assert fields["use_examples"] is True
     assert fields["cache_status"] == "disabled"
@@ -112,3 +114,8 @@ def test_properties_kept():
     assert fallback.requested == "anthropic/claude-haiku-4-5"
     evaluation = EstimationEvaluation(True, 0.5, checks={"a": True, "b": False, "c": None})
     assert evaluation.failed == ["b"]
+
+
+def test_parameters_module_uses_only_the_standard_library():
+    imported = _imported_modules(SCHEMAS_DIR / "parameters.py")
+    assert imported <= set(sys.stdlib_module_names), imported - set(sys.stdlib_module_names)

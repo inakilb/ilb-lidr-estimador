@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from helpers import REPO_ROOT
+from helpers import PARAMS, REPO_ROOT
 
 SPEC = importlib.util.spec_from_file_location(
     "check_live_estimation", REPO_ROOT / "scripts" / "check_live_estimation.py"
@@ -110,7 +110,7 @@ def run(tmp_path, monkeypatch):
             encoding="utf-8",
         )
         (tmp_path / "request.json").write_text(
-            json.dumps({"transcription": TRANSCRIPTION}), encoding="utf-8"
+            json.dumps({"description": TRANSCRIPTION, **PARAMS}), encoding="utf-8"
         )
         if summary_file:
             monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))

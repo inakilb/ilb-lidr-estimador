@@ -9,6 +9,13 @@ import redis
 from pydantic import SecretStr
 
 import app.services.llm_service as svc
+from app.schemas.parameters import (
+    DEFAULT_PROMPT_PARAMETERS,
+    DetailLevel,
+    OutputFormat,
+    ProjectType,
+    PromptParameters,
+)
 from app.services import cache
 from helpers import (
     FAKE_ANTHROPIC_KEY,
@@ -50,8 +57,15 @@ def stored_entries(client) -> dict[str, dict]:
 # --------------------------------------------------------------------------- key
 
 
-def key_for(transcription=TRANSCRIPTION, settings=None, use_examples=True):
-    return svc._request_cache_key(transcription, settings or make_settings(), use_examples)
+def key_for(
+    description=TRANSCRIPTION,
+    settings=None,
+    use_examples=True,
+    parameters=DEFAULT_PROMPT_PARAMETERS,
+):
+    return svc._request_cache_key(
+        description, settings or make_settings(), use_examples, parameters
+    )
 
 
 def test_key_format_and_stability():
@@ -69,6 +83,12 @@ def test_key_changes_with_everything_sent_to_the_llm():
     assert key_for(use_examples=False) != base
     assert key_for(settings=make_settings(llm_model="claude-haiku-5-5")) != base
     assert key_for(settings=openai) != base
+    for changed in (
+        PromptParameters(ProjectType.ECOMMERCE, DetailLevel.DETAILED, OutputFormat.PHASES_TABLE),
+        PromptParameters(ProjectType.WEB_SAAS, DetailLevel.SUMMARY, OutputFormat.PHASES_TABLE),
+        PromptParameters(ProjectType.WEB_SAAS, DetailLevel.DETAILED, OutputFormat.NARRATIVE),
+    ):
+        assert key_for(parameters=changed) != base
 
 
 def test_key_ignores_evaluate_and_use_cache(redis_fake, fake_anthropic):
@@ -83,7 +103,7 @@ def test_key_ignores_evaluate_and_use_cache(redis_fake, fake_anthropic):
 def test_prompt_edit_changes_the_key(monkeypatch):
     before = key_for()
     edited = svc.render_system_prompt(True) + "\n- One more rule."
-    monkeypatch.setattr(svc, "render_system_prompt", lambda use_examples=True: edited)
+    monkeypatch.setattr(svc, "render_system_prompt", lambda *args, **kwargs: edited)
     svc.build_system_prompt.cache_clear()
     assert key_for() != before
 
@@ -204,7 +224,9 @@ def test_failed_write_reports_unavailable(redis_fake, fake_anthropic, monkeypatc
 def test_unreadable_entry_is_a_miss(redis_fake, fake_anthropic):
     client = fake_anthropic(anthropic_response(FIRST))
     settings = cached_settings()
-    redis_fake.set(svc._request_cache_key(TRANSCRIPTION, settings, True), "not json")
+    redis_fake.set(
+        svc._request_cache_key(TRANSCRIPTION, settings, True, DEFAULT_PROMPT_PARAMETERS), "not json"
+    )
     result = svc.generate_estimation(TRANSCRIPTION, settings)
     assert result.cache_status == "miss" and len(client.calls) == 1
 
@@ -299,7 +321,7 @@ def test_cache_events(redis_fake, fake_anthropic, caplog):
     text = caplog.text
     for secret in (TRANSCRIPTION, FAKE_REDIS_PASSWORD, FAKE_REDIS_URL, FAKE_ANTHROPIC_KEY):
         assert secret not in text
-    full_key = svc._request_cache_key(TRANSCRIPTION, settings, True)
+    full_key = svc._request_cache_key(TRANSCRIPTION, settings, True, DEFAULT_PROMPT_PARAMETERS)
     assert full_key not in text
 
 
@@ -329,8 +351,9 @@ def test_fallback_answer_stored_under_the_answering_provider(
         TRANSCRIPTION,
         settings.model_copy(update={"llm_provider": "openai", "llm_model": "gpt-4o-mini"}),
         True,
+        DEFAULT_PROMPT_PARAMETERS,
     )
-    anthropic_key = svc._request_cache_key(TRANSCRIPTION, settings, True)
+    anthropic_key = svc._request_cache_key(TRANSCRIPTION, settings, True, DEFAULT_PROMPT_PARAMETERS)
     assert set(stored_entries(redis_fake)) == {openai_key}
     assert anthropic_key not in stored_entries(redis_fake)
 
@@ -356,3 +379,13 @@ def _overloaded():
     from helpers import status_error
 
     return status_error(litellm.APIError, 529)
+
+
+def test_hit_echoes_the_prompt_parameters(redis_fake, fake_anthropic):
+    client = fake_anthropic(anthropic_response(FIRST))
+    chosen = PromptParameters(ProjectType.WEBSITE, DetailLevel.MEDIUM, OutputFormat.PHASES_TABLE)
+    settings = cached_settings()
+    svc.generate_estimation(TRANSCRIPTION, settings, parameters=chosen)
+    hit = svc.generate_estimation(TRANSCRIPTION, settings, parameters=chosen)
+    assert len(client.calls) == 1 and hit.cache_status == "hit"
+    assert hit.parameters == chosen and hit.prompt_version == "v2"

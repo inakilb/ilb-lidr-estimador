@@ -27,7 +27,11 @@ def test_expected_files_present():
 @pytest.mark.parametrize("path", FILES, ids=[f.name for f in FILES])
 def test_file_is_a_valid_request_body(path):
     body = json.loads(path.read_text(encoding="utf-8"))
-    assert set(body) == {"transcription"} and isinstance(body["transcription"], str)
+    assert set(body) == {"description", "project_type", "detail_level", "output_format"}
+    assert isinstance(body["description"], str)
+    # The CI live check estimates these and checks the evaluation score: the evaluated format.
+    assert (body["detail_level"], body["output_format"]) == ("detailed", "phases_table")
+    assert body["project_type"] in {"website", "ecommerce", "web_saas"}
 
 
 @pytest.mark.parametrize("path", [f for f in FILES if f.name != "vacia.json"], ids=lambda p: p.name)

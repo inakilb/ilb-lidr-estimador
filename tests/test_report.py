@@ -317,3 +317,34 @@ def test_fallback_note():
         "Respondida por openai · gpt-4o-mini: anthropic · claude-haiku-4-5 "
         "(error de autenticación) no respondió"
     )
+
+
+# --------------------------------------------------------------------------- prompt parameters
+
+GENERATED_AT = datetime(2026, 12, 10, 12, 0, 0)
+PARAMETERS = {
+    "prompt_version": "v2",
+    "project_type": "ecommerce",
+    "detail_level": "summary",
+    "output_format": "narrative",
+}
+
+
+def test_report_shows_the_prompt_parameters():
+    html = estimation_report(entry(**PARAMETERS))
+    for label in ("prompt v2", "Tienda online", "Resumen", "Narrativo"):
+        assert label in html
+
+
+def test_comparison_has_a_parameters_column():
+    table = entry(**{**PARAMETERS, "output_format": "phases_table", "detail_level": "detailed"})
+    prose = entry(**PARAMETERS)
+    html = comparison_report([table, prose], generated_at=GENERATED_AT)
+    assert "<th>Parámetros</th>" in html
+    assert "Tienda online · Detallado · Tabla de tareas por fases" in html
+    assert "Tienda online · Resumen · Narrativo" in html
+
+
+def test_reports_without_parameters_show_a_dash():
+    html = comparison_report([entry()], generated_at=GENERATED_AT)
+    assert "<th>Parámetros</th>" in html and "prompt v" not in html

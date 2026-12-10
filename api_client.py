@@ -210,24 +210,30 @@ class EstimatorClient:
         return _base_url(self.http)
 
     def config(self) -> dict[str, Any]:
-        """`GET /api/v1/config`: providers, models, fallback order, `cache_enabled`."""
+        """`GET /api/v1/config`: providers, models, fallback order, `cache_enabled`, the prompt
+        version and the prompt parameters' values and defaults."""
         return self._get(CONFIG_PATH)
 
-    def context(self) -> dict[str, Any]:
-        """`GET /api/v1/context`: `system_prompts` (with/without examples) and `examples`."""
-        return self._get(CONTEXT_PATH)
+    def context(self, parameters: dict[str, str] | None = None) -> dict[str, Any]:
+        """`GET /api/v1/context`: `system_prompts` (with/without examples) for the prompt
+        parameters given (`project_type`, `detail_level`, `output_format`; None values and
+        missing ones take the API's defaults) and `examples`."""
+        params = {k: v for k, v in (parameters or {}).items() if v is not None}
+        return self._get(CONTEXT_PATH, params=params)
 
-    def stream_estimation(self, transcription: str, options: dict[str, Any]) -> EstimationStream:
+    def stream_estimation(self, description: str, options: dict[str, Any]) -> EstimationStream:
         """Start a streamed estimation (the request is sent when the iteration starts).
-        `options` are the request options (`provider`, `model`, `use_examples`, `evaluate`,
-        `use_cache`); None values are left out, so the API uses its defaults."""
-        body = {"transcription": transcription}
+        `options` are the prompt parameters (`project_type`, `detail_level`, `output_format`,
+        required by the API) and the request options (`provider`, `model`, `use_examples`,
+        `evaluate`, `use_cache`); None values are left out, so the API uses its defaults (or
+        answers 422 for a missing parameter)."""
+        body = {"description": description}
         body.update({name: value for name, value in options.items() if value is not None})
         return EstimationStream(self.http, body)
 
-    def _get(self, path: str) -> dict[str, Any]:
+    def _get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         try:
-            response = self.http.get(path, timeout=GET_TIMEOUT)
+            response = self.http.get(path, params=params or None, timeout=GET_TIMEOUT)
         except httpx.TransportError as e:
             raise ApiUnavailable(self.base_url) from e
         if response.status_code != 200:

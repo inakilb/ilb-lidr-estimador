@@ -27,6 +27,9 @@ from app.config import Settings
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 FAKE_ANTHROPIC_KEY = "sk-ant-test-FAKE-KEY-0001"
+# The three prompt parameters every estimation request must send (session 4): the defaults
+# GET /api/v1/config suggests, which give the format the automatic evaluation checks.
+PARAMS = {"project_type": "web_saas", "detail_level": "detailed", "output_format": "phases_table"}
 FAKE_OPENAI_KEY = "sk-proj-test-FAKE-KEY-0002"
 FAKE_GEMINI_KEY = "AIza-test-FAKE-KEY-0004"
 

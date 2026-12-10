@@ -8,6 +8,8 @@ no service (see the project rule: data classes live in `app/schemas/`).
 
 from dataclasses import dataclass, field
 
+from app.schemas.parameters import DEFAULT_PROMPT_PARAMETERS, PromptParameters
+
 
 @dataclass(frozen=True)
 class EstimationEvaluation:
@@ -90,3 +92,7 @@ class EstimationResult:
     # When a fallback provider answered (provider-fallback): what was requested and what
     # failed. `provider` and `model` are then the ones that answered.
     fallback: FallbackInfo | None = None
+    # Prompt version and parameters the estimation was generated with (session 4). The service
+    # always sets both; the defaults only keep results built elsewhere (tests) short.
+    prompt_version: str | None = None
+    parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS

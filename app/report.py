@@ -35,6 +35,38 @@ CACHE_LABELS = {
 }
 NUM_CLASS = ' class="num"'
 
+# Spanish names of the prompt parameters' values; an unknown value is shown as it is.
+PARAMETER_LABELS: dict[str, tuple[str, dict[str, str]]] = {
+    "project_type": (
+        "Tipo de proyecto",
+        {
+            "mobile_app": "App móvil",
+            "web_saas": "SaaS web",
+            "internal_tool": "Herramienta interna",
+            "data_pipeline": "Pipeline de datos",
+            "website": "Web corporativa",
+            "ecommerce": "Tienda online",
+        },
+    ),
+    "detail_level": (
+        "Nivel de detalle",
+        {"summary": "Resumen", "medium": "Intermedio", "detailed": "Detallado"},
+    ),
+    "output_format": (
+        "Formato de salida",
+        {
+            "phases_table": "Tabla de tareas por fases",
+            "line_items": "Lista de partidas",
+            "narrative": "Narrativo",
+        },
+    ),
+}
+
+
+def parameter_label(name: str, value: str | None) -> str:
+    """The Spanish name of a prompt parameter's value (the value itself when unknown)."""
+    return PARAMETER_LABELS[name][1].get(value, value) if value else MISSING
+
 
 @dataclass(frozen=True)
 class ReportEntry:
@@ -69,6 +101,14 @@ def _evaluated(metrics: dict[str, Any]) -> bool:
 
 def _examples_label(metrics: dict[str, Any]) -> str:
     return "con ejemplos" if metrics.get("use_examples", True) else "sin ejemplos"
+
+
+def _parameters_cell(metrics: dict[str, Any]) -> str:
+    """Project type · detail level · output format, in Spanish (— for reports made before
+    session 4, whose metrics have no parameters)."""
+    if not any(metrics.get(name) for name in PARAMETER_LABELS):
+        return MISSING
+    return " · ".join(parameter_label(name, metrics.get(name)) for name in PARAMETER_LABELS)
 
 
 def _evaluation_label(metrics: dict[str, Any]) -> str:
@@ -309,13 +349,18 @@ def _section(entry: ReportEntry, *, heading: str, level: int, anchor: str | None
         fallback_tags.append(f"respaldo de {first['provider']} · {first['model']} ({reason})")
     tags = "".join(
         f'<span class="tag">{escape(text)}</span>'
-        for text in (
-            str(m.get("provider", MISSING)),
-            str(m.get("model", MISSING)),
-            _examples_label(m),
-            _evaluation_label(m),
-            f"caché: {cache_label(m)}",
-            *fallback_tags,
+        for text in filter(
+            None,
+            (
+                str(m.get("provider", MISSING)),
+                str(m.get("model", MISSING)),
+                f"prompt {m['prompt_version']}" if m.get("prompt_version") else None,
+                *(parameter_label(name, m.get(name)) for name in PARAMETER_LABELS if m.get(name)),
+                _examples_label(m),
+                _evaluation_label(m),
+                f"caché: {cache_label(m)}",
+                *fallback_tags,
+            ),
         )
     )
     metrics = "".join(
@@ -383,6 +428,7 @@ def comparison_report(
             f"<td>{escape(labels[entry.transcription])}</td>",
             f"<td>{escape(provider_cell)}</td>",
             f"<td>{escape(str(m.get('model', MISSING)))}</td>",
+            f"<td>{escape(_parameters_cell(m))}</td>",
             f"<td>{'sí' if m.get('use_examples', True) else 'no'}</td>",
             f"<td>{'sí' if _evaluated(m) else 'no'}</td>",
             f"<td>{escape(cache_label(m))}</td>",
@@ -399,6 +445,7 @@ def comparison_report(
         ("Transcripción", False),
         ("Proveedor", False),
         ("Modelo", False),
+        ("Parámetros", False),
         ("Ejemplos", False),
         ("Evaluada", False),
         ("Caché", False),

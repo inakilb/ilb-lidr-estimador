@@ -4,10 +4,10 @@
 
 Estimador de proyectos de software con arquitectura **CAG** (Cache-Augmented Generation). Proyecto 1 del curso LIDR, sesiones 2 y 3.
 
-Es un servicio FastAPI que recibe la transcripción de una reunión con un cliente y devuelve una estimación de software generada por un LLM. Usa como referencia unos ejemplos de estimaciones previas que se inyectan directamente en el prompt. Desde la sesión 3 también tiene una [interfaz de chat con Streamlit](#interfaz-de-chat-streamlit), para pegar la transcripción y leer la estimación sin usar curl ni Swagger.
+Es un servicio FastAPI que recibe la transcripción de una reunión con un cliente y devuelve una estimación de software generada por un LLM. Usa como referencia unos ejemplos de estimaciones previas que se inyectan directamente en el prompt. Desde la sesión 3 también tiene una [interfaz de chat con Streamlit](#interfaz-de-chat-streamlit), para pegar la transcripción y leer la estimación sin usar curl ni Swagger. Desde la sesión 4, el usuario no escribe el prompt: elige el tipo de proyecto, el nivel de detalle y el formato de salida, y el servicio compone el prompt con esos [parámetros](#parámetros-y-opciones-de-la-petición) a partir de [plantillas versionadas](#plantillas-de-prompt).
 
 ```text
-transcripción → inyectar contexto estático (ejemplos) → LLM → estimación en JSON
+descripción (transcripción) + parámetros → plantilla del prompt + ejemplos → LLM → estimación en JSON
 ```
 
 ## Stack
@@ -42,6 +42,7 @@ app/
 │   ├── estimation.py    # Modelos Pydantic de la petición, la respuesta y los eventos SSE
 │   ├── limits.py        # Límites de longitud de la transcripción (los usa también el chat)
 │   ├── config.py        # Modelos de /api/v1/config y /api/v1/context
+│   ├── parameters.py    # Parámetros del prompt: tipo de proyecto, nivel de detalle, formato
 │   ├── results.py       # Datos de una estimación (resultado, evaluación, respaldo, caché)
 │   ├── providers.py     # Datos de las llamadas a los proveedores
 │   └── prompts.py       # Un ejemplo CAG leído de las plantillas
@@ -53,14 +54,18 @@ app/
     ├── __init__.py
     ├── loader.py        # Renderiza las plantillas Jinja2 y lee los ejemplos
     └── estimation/
-        └── v1/          # Versión 1 del prompt
-            ├── system.j2    # Rol, reglas, formato de salida y tratamiento de la transcripción
-            ├── examples.j2  # Los 7 ejemplos de estimaciones previas (few-shot)
-            └── user.j2      # Bloque que envuelve la transcripción
+        ├── v1/          # Versión 1 del prompt (la de antes de los parámetros)
+        │   ├── system.j2    # Rol, reglas, formato de salida y tratamiento de la transcripción
+        │   ├── examples.j2  # Los 7 ejemplos de estimaciones previas (few-shot)
+        │   └── user.j2      # Bloque que envuelve la transcripción
+        └── v2/          # Versión 2, la que se usa: sigue los parámetros de la petición
+            ├── system.j2    # Rol con el tipo de proyecto, bloques de formato y de nivel de detalle
+            ├── examples.j2  # Sus ejemplos (por ahora, los mismos que en v1)
+            └── user.j2      # Bloque <project_description> con la descripción
 streamlit_app.py         # Interfaz de chat (Streamlit), cliente de la API: streamlit run streamlit_app.py
 api_client.py            # Cliente HTTP de la API para el chat (configuración, contexto y streaming SSE)
 .streamlit/config.toml   # Configuración de Streamlit (sin secretos)
-transcripciones/         # Peticiones de ejemplo ({"transcription": ...}) para probar el endpoint
+transcripciones/         # Peticiones de ejemplo ({"description": ..., parámetros}) para probar el endpoint
 tests/                   # Tests automáticos (pytest), sin llamadas al LLM
 scripts/                 # check_live_estimation.py: comprobación de la prueba en vivo de CI
 .github/workflows/ci.yml # Pipeline de CI (GitHub Actions)
@@ -129,7 +134,7 @@ uv run streamlit run streamlit_app.py   # después, en otra terminal, el chat: h
 El chat es un cliente más de la API (`api_client.py`): envía cada transcripción a [`POST /api/v1/estimate/stream`](#estimación-en-streaming-sse) y toma las opciones y el contexto del panel lateral de [`GET /api/v1/config` y `GET /api/v1/context`](#configuración-y-contexto-para-otros-clientes). No importa el servicio ni lee las API keys: solo lee `ESTIMATOR_API_BASE_URL` (por defecto `http://localhost:8000`), `APP_ENV` y `LOG_LEVEL`, del `.env` o del entorno. Las claves solo las tiene el proceso de la API. Streamlit, `markdown` (para los informes HTML) y `httpx` (el cliente HTTP) están en el grupo de dependencias `ui`, que `uv sync` instala por defecto y que también está en `requirements.txt`.
 
 - **Un mensaje, una estimación, en _streaming_.** Cada mensaje que envías es una transcripción y recibe su propia estimación, que aparece en pantalla según el modelo la escribe (`st.write_stream` sobre los eventos `token`). El modelo no ve los mensajes anteriores. El historial solo se mantiene en pantalla mientras dure la sesión del navegador; al recargar la página empieza vacío.
-- **Validación.** La hace la API: entre 50 y 50.000 caracteres, sin contar los espacios del principio y del final. El chat envía el texto tal cual y, si la API lo rechaza (422), muestra el límite como aviso. No se llama al LLM.
+- **Validación.** La hace la API: entre 50 y 50.000 caracteres, sin contar los espacios del principio y del final. El chat envía el texto tal cual (como `description`, con los tres parámetros elegidos en el panel) y, si la API lo rechaza (422), muestra el límite como aviso. No se llama al LLM.
 - **Sin API.** Si la API no está arrancada (o `ESTIMATOR_API_BASE_URL` apunta a otro sitio), la página carga igualmente: la sección «Opciones» indica la URL y cómo arrancarla, el system prompt y los ejemplos indican que no se han podido cargar, y un mensaje enviado recibe ese mismo aviso como error. Si la API está arrancada pero su configuración no es válida (por ejemplo, falta la API key), se muestra el problema que devuelve, sin valores. Al volver la API, el chat funciona sin reiniciarlo.
 - **Errores.** Los fallos del proveedor, las estimaciones incompletas y los problemas de configuración se muestran como un mensaje de error en el chat, sin trazas, con el `detail` de la API, y se puede seguir usando. Si el error es temporal, el mensaje indica que se puede reintentar. Si el fallo llega con parte del texto ya escrito (evento `error`), ese texto parcial se descarta (el mensaje lo indica) y en el historial solo queda el error, para no confundir una tabla a medias con un resultado.
 - **Mensaje nuevo durante una estimación.** Streamlit detiene la ejecución en curso y empieza otra al momento, en paralelo. La estimación interrumpida aparece en el historial con una nota que lo indica, y la ejecución anterior cierra la conexión con la API en cuanto Streamlit la detiene; la API cierra entonces el _streaming_ del proveedor, para que el modelo deje de generar (y de facturar), y registra `estimation_cancelled`. Lo mismo ocurre si se recarga la página, si cambias una opción del panel lateral o si pulsas «Limpiar historial».
@@ -138,13 +143,13 @@ El chat es un cliente más de la API (`api_client.py`): envía cada transcripci�
 
 **Panel lateral.** Muestra con qué trabaja el modelo y lo que ha costado la última estimación. Se rellena con `GET /api/v1/config` y `GET /api/v1/context` en cada interacción, así que refleja la configuración actual de la API. No llama al LLM.
 
-| Sección           | Qué muestra                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Última estimación | Proveedor, modelo y opciones con las que se hizo; **tokens de entrada** (el total que lee el modelo, desglosado en sin caché, leídos de caché y escritos en caché); **tokens de salida**; **tiempo de respuesta** de la llamada al LLM y tiempo hasta el primer fragmento; **coste** en USD; nota de la evaluación automática y comprobaciones fallidas, o «sin evaluar»; estado de la caché de respuestas y, si vino de ella, lo ahorrado; si respondió un proveedor de respaldo, quién respondió y por qué falló el pedido                                                        |
-| Opciones          | Las opciones del siguiente mensaje: **proveedor** (los que tienen API key en la API; por defecto, su `LLM_PROVIDER`), **modelo** (los del catálogo del proveedor elegido; por defecto, el `LLM_MODEL` de la API o, para el otro proveedor, el de su catálogo), **usar los ejemplos**, **evaluar la estimación** y **usar caché** (desactivada si la API no tiene `REDIS_URL`). Si la API no responde o su configuración no es válida, el problema (sin mostrar valores). Debajo, el orden de respaldo para el proveedor elegido («Respaldo: openai · gpt-4o-mini») o cómo activarlo |
-| Sesión            | Descarga de la **comparativa** de todas las estimaciones de la sesión y el botón **Limpiar historial**                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| System prompt     | El prompt exacto que enviará el siguiente mensaje (el de la API, con o sin ejemplos según la opción), de solo lectura y con botón de copiar                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Contexto CAG      | Los 7 ejemplos de estimación inyectados en el prompt: la petición del cliente y la estimación de cada uno. Si la opción de ejemplos está desactivada, avisa de que no se envían                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Sección           | Qué muestra                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Última estimación | Proveedor, modelo y opciones con las que se hizo; **tokens de entrada** (el total que lee el modelo, desglosado en sin caché, leídos de caché y escritos en caché); **tokens de salida**; **tiempo de respuesta** de la llamada al LLM y tiempo hasta el primer fragmento; **coste** en USD; nota de la evaluación automática y comprobaciones fallidas, o «sin evaluar»; estado de la caché de respuestas y, si vino de ella, lo ahorrado; si respondió un proveedor de respaldo, quién respondió y por qué falló el pedido                                                                                                                                                                                                                                                                                         |
+| Opciones          | Las opciones del siguiente mensaje: los tres parámetros del prompt, **tipo de proyecto**, **nivel de detalle** y **formato de salida** (con nombres en español; por defecto, SaaS web, detallado y tabla de tareas por fases, los que sugiere `GET /api/v1/config`); **proveedor** (los que tienen API key en la API; por defecto, su `LLM_PROVIDER`), **modelo** (los del catálogo del proveedor elegido; por defecto, el `LLM_MODEL` de la API o, para el otro proveedor, el de su catálogo), **usar los ejemplos**, **evaluar la estimación** y **usar caché** (desactivada si la API no tiene `REDIS_URL`). Si la API no responde o su configuración no es válida, el problema (sin mostrar valores). Debajo, el orden de respaldo para el proveedor elegido («Respaldo: openai · gpt-4o-mini») o cómo activarlo |
+| Sesión            | Descarga de la **comparativa** de todas las estimaciones de la sesión y el botón **Limpiar historial**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| System prompt     | El prompt exacto que enviará el siguiente mensaje (el de la API para los parámetros elegidos, con o sin ejemplos según la opción), de solo lectura y con botón de copiar                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Contexto CAG      | Los 7 ejemplos de estimación inyectados en el prompt: la petición del cliente y la estimación de cada uno. Si la opción de ejemplos está desactivada, avisa de que no se envían                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 Las métricas se actualizan en cuanto termina el _streaming_. Si la última llamada falla o se interrumpe, el panel lo indica y sigue mostrando las de la estimación anterior. En la primera llamada se escriben en caché unos 6.700 tokens del prompt, y en las siguientes (durante 5 minutos) se leen de caché al 10 % del precio: se ve en el desglose de entrada. El coste de las llamadas fallidas no aparece en el panel, pero sí en los logs (`estimation_incomplete`).
 
@@ -235,17 +240,26 @@ Los tres primeros vienen del material del curso, corregidos. Todos siguen las mi
 
 Desde la sesión 4, el prompt no está en el código: vive en plantillas Jinja2 versionadas, en `app/prompts/estimation/<versión>/`, y `app/prompts/loader.py` es lo único que las lee.
 
-| Plantilla     | Contenido                                                                                                             |
-| ------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `system.j2`   | Rol de estimador, reglas, formato de salida en español, qué hacer si falta información y cómo tratar la transcripción |
-| `examples.j2` | Los ejemplos CAG, como texto (sin sintaxis de Jinja). `system.j2` los incluye salvo con `use_examples: false`         |
-| `user.j2`     | El bloque `<transcription>` que envuelve la transcripción                                                             |
+| Plantilla     | Contenido                                                                                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `system.j2`   | Rol de estimador, reglas, formato de salida en español, qué hacer si falta información y cómo tratar el texto del usuario; en `v2`, además, según los parámetros |
+| `examples.j2` | Los ejemplos CAG, como texto (sin sintaxis de Jinja). `system.j2` los incluye salvo con `use_examples: false`                                                    |
+| `user.j2`     | El bloque que envuelve el texto: `<transcription>` en `v1`, `<project_description>` en `v2`                                                                      |
 
-- **Versiones.** Una versión no se edita para cambiar su comportamiento: los cambios (otras instrucciones, otros ejemplos) van en una carpeta nueva (`v2/`). Los nombres válidos son `v1`, `v2`…, y la carpeta debe existir; cualquier otro nombre se rechaza antes de leer ningún fichero. Hoy el servicio usa siempre `v1`.
+**`v2`, la versión que se usa.** Sigue los tres [parámetros de la petición](#parámetros-y-opciones-de-la-petición):
+
+- **Tipo de proyecto:** el rol dice «con experiencia en proyectos de _web saas_, _ecommerce_…».
+- **Formato de salida** (bloque `<output_format>`): `phases_table`, la tabla `Tarea | Horas | Coste (EUR)` con las filas ordenadas por fase (el formato de antes); `line_items`, el desglose como lista numerada con tarea, rol, horas y coste; `narrative`, el desglose en prosa, un párrafo por fase.
+- **Nivel de detalle** (bloque `<detail_level>`): `summary`, solo desglose, totales, equipo y duración; `medium`, las siete secciones con listas cortas; `detailed`, las siete secciones, los supuestos por fase y al menos tres riesgos con su mitigación.
+- Con ejemplos, el prompt aclara que muestran el rigor, las reglas y las cifras, pero que manda el formato pedido.
+
+En total hay 108 variantes del system prompt (6 tipos × 3 niveles × 3 formatos × con o sin ejemplos); cada una es siempre igual, así que la caché del prompt de los proveedores funciona para cada una por separado.
+
+- **Versiones.** Una versión no se edita para cambiar su comportamiento: los cambios (otras instrucciones, otros ejemplos) van en una carpeta nueva. Los nombres válidos son `v1`, `v2`…, y la carpeta debe existir; cualquier otro nombre se rechaza antes de leer ningún fichero. El servicio usa siempre la versión por defecto, `v2`, y la devuelve en `prompt_version`; `v1` sigue disponible y sin cambios.
 - **Render estricto.** Si una plantilla usa una variable que no recibe, falla con un error (`StrictUndefined`) en lugar de dejar un hueco. No se escapa nada: es un prompt, no HTML.
 - **`v1` es el prompt de antes, byte a byte.** `tests/fixtures/prompts/v1/` guarda el prompt que construía el código antes de las plantillas, y los tests comparan con él. Así no cambiaron las claves de la caché de respuestas ni la caché del prompt de los proveedores (una estimación cacheada antes del cambio siguió siendo un acierto después). Si un test de estas instantáneas falla, es que se ha editado `v1`: crea una versión nueva.
 - **Los ejemplos como lista.** `load_examples()` vuelve a leer los ejemplos de `examples.j2` (para `GET /api/v1/context`, el panel del chat y los tests). Si el fichero no tiene la estructura esperada (`<example index="N">` con `<meeting_summary>` y `<estimation>`, índices 1, 2, 3…), falla indicando la versión. Los tests de los ejemplos (secciones, aritmética, duración) se ejecutan sobre lo que lee.
-- **Desde Python:** `render_estimation_prompt(request)` devuelve `(system, user)` para un `EstimationRequest`; `render_system_prompt(use_examples)` y `render_user_message(transcription)` devuelven cada mensaje por separado.
+- **Desde Python:** `render_estimation_prompt(request)` devuelve `(system, user)` para un `EstimationRequest`; `render_system_prompt(use_examples, parameters)` y `render_user_message(description)` devuelven cada mensaje por separado. Las plantillas de `v1` llaman al texto `transcription`: el loader se lo pasa con los dos nombres.
 
 ## Servicio LLM
 
@@ -257,8 +271,8 @@ Desde la sesión 4, el prompt no está en el código: vive en plantillas Jinja2 
 Las dos envían exactamente la misma petición (prompt, caché, límite de tokens y opciones del modelo) a través de **LiteLLM** (`litellm.completion`), con el modelo como `anthropic/<modelo>`, `openai/<modelo>` o `gemini/<modelo>` y la API key del proveedor en cada llamada. La única diferencia es que la segunda pide la respuesta en _streaming_. Los mensajes son:
 
 ```text
-[system]    → rol de estimador experto + reglas + los 7 ejemplos (en etiquetas XML)
-[user]      → la transcripción, dentro de <transcription>…</transcription>
+[system]    → rol de estimador para el tipo de proyecto + reglas + formato y detalle pedidos + los 7 ejemplos (en etiquetas XML)
+[user]      → la descripción (normalmente, la transcripción), dentro de <project_description>…</project_description>
 [assistant] → la estimación, en español y en Markdown
 ```
 
@@ -318,7 +332,7 @@ Los precios de caché están en el catálogo: con caché (por ejemplo, la segund
 ```bash
 curl -X POST http://localhost:8000/api/v1/estimate \
   -H "Content-Type: application/json" \
-  -d '{"transcription": "En la reunión con el equipo de marketing, el cliente explicó que necesita una landing page con formulario de contacto, integración con su CRM actual (HubSpot) y una sección de blog con editor WYSIWYG. El plazo ideal sería tenerlo listo en 4 semanas. El diseño ya existe en Figma."}'
+  -d '{"description": "En la reunión con el equipo de marketing, el cliente explicó que necesita una landing page con formulario de contacto, integración con su CRM actual (HubSpot) y una sección de blog con editor WYSIWYG. El plazo ideal sería tenerlo listo en 4 semanas. El diseño ya existe en Figma.", "project_type": "website", "detail_level": "detailed", "output_format": "phases_table"}'
 ```
 
 Respuesta (200):
@@ -337,6 +351,10 @@ Respuesta (200):
   "estimated_cost_usd": 0.012921,
   "generated_at": "2026-11-22T21:26:50.505759Z",
   "use_examples": true,
+  "prompt_version": "v2",
+  "project_type": "website",
+  "detail_level": "detailed",
+  "output_format": "phases_table",
   "llm_duration_ms": 8776.4,
   "first_token_ms": null,
   "validation": {
@@ -360,7 +378,7 @@ Respuesta (200):
 }
 ```
 
-`estimation`, `model` y `provider` son los campos que pide el curso. `usage`, `estimated_cost_usd`, `generated_at`, `llm_duration_ms`, `first_token_ms` y `validation` son extras: los tokens consumidos (incluidos los leídos o escritos en la caché), el coste estimado en dólares, la fecha de generación (UTC), lo que tardó la llamada al LLM (`null` si la respuesta vino de la caché) y hasta el primer fragmento (solo en _streaming_), y la evaluación automática de la estimación.
+`estimation`, `model` y `provider` son los campos que pide el curso (sesión 2), y `prompt_version` el que añade la sesión 4; la respuesta repite también los tres parámetros de la petición. `usage`, `estimated_cost_usd`, `generated_at`, `llm_duration_ms`, `first_token_ms` y `validation` son extras: los tokens consumidos (incluidos los leídos o escritos en la caché), el coste estimado en dólares, la fecha de generación (UTC), lo que tardó la llamada al LLM (`null` si la respuesta vino de la caché) y hasta el primer fragmento (solo en _streaming_), y la evaluación automática de la estimación.
 
 ### Evaluación automática (`validation`)
 
@@ -380,6 +398,7 @@ Cada estimación se revisa automáticamente contra las reglas que el prompt pide
 | `duration`      | Semanas = horas totales / (FTE × 30), redondeado hacia arriba, y el FTE coincide con el del equipo                                            |
 | `number_format` | Los importes usan el formato español (14.375, nunca 14,375)                                                                                   |
 
+- **Cuándo se ejecuta.** Solo con `output_format: phases_table` y `detail_level` `medium` o `detailed`: el formato de siete secciones con tabla que comprueba. Con `line_items`, `narrative` o `summary` la salida no tiene esa forma a propósito, así que `validation` llega como `null` y el log registra `estimation_evaluation_skipped`.
 - **`score`** es la proporción de comprobaciones superadas, de 0 a 1.
 - **`issues`** explica cada fallo con las cifras, por ejemplo "subtotal states 464 h, 29000 EUR but the rows add up to 444 h, 27750 EUR".
 - Una comprobación vale `null` cuando falta la parte que necesita. Por ejemplo, sin la sección de totales no se puede comprobar la contingencia. Esa ausencia se cuenta una sola vez.
@@ -387,9 +406,19 @@ Cada estimación se revisa automáticamente contra las reglas que el prompt pide
 
 **Lo que no hace.** No juzga la calidad de la estimación (si las horas son realistas o el alcance es correcto) y no corrige la respuesta: si los totales no cuadran, el cliente sigue viéndolos así. Solo avisa. Los tests usan como datos de referencia seis respuestas reales del servicio (`tests/fixtures/estimations/`), cuyos fallos se encontraron primero a mano.
 
-### Opciones de la petición
+### Parámetros y opciones de la petición
 
-Además de `transcription`, la petición admite cinco campos opcionales. También aparecen en Swagger, en _Try it out_. Si no se envían, el servicio funciona exactamente igual que antes.
+La petición lleva la **descripción** del proyecto (`description`, normalmente la transcripción de la reunión; hasta la sesión 3 se llamaba `transcription`) y tres **parámetros obligatorios** del prompt, como pide el enunciado de la sesión 4. También aparecen en Swagger, en _Try it out_, con sus valores:
+
+| Parámetro       | Valores                                                                                                | Efecto en el prompt (`v2`)                                                                                              |
+| --------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `project_type`  | `mobile_app`, `web_saas`, `internal_tool`, `data_pipeline` (los del enunciado), `website`, `ecommerce` | El rol del estimador nombra el tipo de proyecto. `website` y `ecommerce` se añadieron por los ejemplos de este proyecto |
+| `detail_level`  | `summary`, `medium`, `detailed`                                                                        | Qué secciones lleva la estimación y cuánto detalle (ver [Plantillas de prompt](#plantillas-de-prompt))                  |
+| `output_format` | `phases_table`, `line_items`, `narrative`                                                              | Cómo se presenta el desglose de tareas: tabla, lista numerada o prosa                                                   |
+
+Si falta alguno, o su valor no está en la lista, la API responde 422 indicando el campo y los valores permitidos, sin llamar al LLM. Con `phases_table` y `detailed` la estimación tiene la forma de siempre.
+
+Además admite cinco campos opcionales. Si no se envían, el servicio funciona igual que sin ellos.
 
 | Campo          | Por defecto | Efecto                                                                                                                                                                                                                                                                                                                                                                            |
 | -------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -399,7 +428,7 @@ Además de `transcription`, la petición admite cinco campos opcionales. Tambié
 | `model`        | —           | Usa otro modelo solo en esta petición. Tiene que ser uno de los modelos que ofrece el proveedor de la petición (`provider` o, si no se indica, el configurado): los de su lista en `.env` o, si está vacía, todos los de su catálogo (ver [Proveedores y modelos](#proveedores-y-modelos)). Cualquier otro valor devuelve 422 con los modelos permitidos, sin llamar al LLM       |
 | `use_cache`    | `true`      | Con `false`, no se consulta la [caché de respuestas](#caché-de-respuestas): se llama siempre al LLM y la estimación nueva sustituye a la guardada. Sin caché configurada no tiene efecto                                                                                                                                                                                          |
 
-La respuesta incluye `use_examples`, el `provider` y el `model` que se han usado, así que dos respuestas se pueden comparar sin perder de vista qué opciones produjo cada una.
+La respuesta incluye `use_examples`, el `provider` y el `model` que se han usado, la versión del prompt y los tres parámetros, así que dos respuestas se pueden comparar sin perder de vista qué opciones produjo cada una.
 
 ```bash
 # Con y sin ejemplos (compara tareas, totales y validation.score)
@@ -411,11 +440,11 @@ done
 
 # Otro modelo del mismo proveedor
 curl -s -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/json" \
-  -d '{"transcription": "Necesitamos una web corporativa con blog, formulario y área de clientes.", "model": "claude-haiku-5-5"}'
+  -d '{"description": "Necesitamos una web corporativa con blog, formulario y área de clientes.", "project_type": "website", "detail_level": "detailed", "output_format": "phases_table", "model": "claude-haiku-5-5"}'
 
 # Otro proveedor (necesita OPENAI_API_KEY en el .env del servidor)
 curl -s -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/json" \
-  -d '{"transcription": "Necesitamos una web corporativa con blog, formulario y área de clientes.", "provider": "openai"}'
+  -d '{"description": "Necesitamos una web corporativa con blog, formulario y área de clientes.", "project_type": "website", "detail_level": "detailed", "output_format": "phases_table", "provider": "openai"}'
 ```
 
 **Resultado con `tienda-vinos.json`** (29/11/2026, Anthropic):
@@ -432,15 +461,15 @@ curl -s -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/jso
 
 El prompt sin ejemplos ocupa unos 640 tokens, menos que el mínimo que Anthropic necesita para guardarlo en caché (4.096 en Haiku 4.5). Por eso esas peticiones no usan la caché. Es lo esperado: siguen siendo baratas porque el prompt es muy corto.
 
-La `transcription` es obligatoria, debe tener al menos 50 caracteres (sin contar los espacios del principio y del final, como en el curso) y admite como máximo 50.000. Los errores devuelven `{"detail": "..."}`:
+La `description` es obligatoria, debe tener al menos 50 caracteres (sin contar los espacios del principio y del final, como en el curso) y admite como máximo 50.000. El enunciado de la sesión 4 propone de 20 a 2.000; aquí se mantiene el límite anterior porque las transcripciones de reuniones llegan a 33.000 caracteres. Los errores devuelven `{"detail": "..."}`:
 
-| Código | Cuándo                                                                                                                                                                 | Qué hacer                              |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
-| 422    | La petición no es válida (falta `transcription`, tiene menos de 50 caracteres o es demasiado larga), o `model` no es un modelo permitido para el proveedor configurado | Corregir la petición                   |
-| 500    | La configuración del servicio no es válida (por ejemplo, falta la API key)                                                                                             | Revisar `.env`                         |
-| 501    | El proveedor configurado no está implementado                                                                                                                          | Cambiar `LLM_PROVIDER`                 |
-| 502    | El proveedor falla y reintentar no sirve (API key inválida, sin crédito, modelo inexistente), o la estimación sale incompleta                                          | Revisar la cuenta o la configuración   |
-| 503    | El proveedor no está disponible en este momento (límite de peticiones, sobrecarga, timeout)                                                                            | Reintentar tras `Retry-After` segundos |
+| Código | Cuándo                                                                                                                                                                                                                                          | Qué hacer                              |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| 422    | La petición no es válida (falta `description` o un parámetro, la descripción tiene menos de 50 caracteres o es demasiado larga, o un parámetro tiene un valor que no existe), o `model` no es un modelo permitido para el proveedor configurado | Corregir la petición                   |
+| 500    | La configuración del servicio no es válida (por ejemplo, falta la API key)                                                                                                                                                                      | Revisar `.env`                         |
+| 501    | El proveedor configurado no está implementado                                                                                                                                                                                                   | Cambiar `LLM_PROVIDER`                 |
+| 502    | El proveedor falla y reintentar no sirve (API key inválida, sin crédito, modelo inexistente), o la estimación sale incompleta                                                                                                                   | Revisar la cuenta o la configuración   |
+| 503    | El proveedor no está disponible en este momento (límite de peticiones, sobrecarga, timeout)                                                                                                                                                     | Reintentar tras `Retry-After` segundos |
 
 ## Estimación en _streaming_ (SSE)
 
@@ -519,17 +548,40 @@ curl -s http://localhost:8000/api/v1/config | jq
       "fallbacks": [{ "provider": "anthropic", "model": "claude-haiku-4-5" }]
     }
   ],
-  "cache_enabled": true
+  "cache_enabled": true,
+  "prompt_version": "v2",
+  "parameters": {
+    "project_type": {
+      "values": [
+        "mobile_app",
+        "web_saas",
+        "internal_tool",
+        "data_pipeline",
+        "website",
+        "ecommerce"
+      ],
+      "default": "web_saas"
+    },
+    "detail_level": {
+      "values": ["summary", "medium", "detailed"],
+      "default": "detailed"
+    },
+    "output_format": {
+      "values": ["phases_table", "line_items", "narrative"],
+      "default": "phases_table"
+    }
+  }
 }
 ```
 
-`providers` solo incluye los proveedores con API key configurada (el configurado primero), cada uno con su modelo por defecto, los modelos que puede pedir una petición (en el orden de su lista en `.env`) y su lista de [respaldos](#proveedores-de-respaldo). `cache_enabled` indica si hay `REDIS_URL`; para saber si Redis responde, está `GET /health`.
+`parameters` lista los valores de los tres parámetros del prompt y el que un formulario debería preseleccionar (la API no tiene valor por defecto: las peticiones tienen que enviarlos). `providers` solo incluye los proveedores con API key configurada (el configurado primero), cada uno con su modelo por defecto, los modelos que puede pedir una petición (en el orden de su lista en `.env`) y su lista de [respaldos](#proveedores-de-respaldo). `cache_enabled` indica si hay `REDIS_URL`; para saber si Redis responde, está `GET /health`.
 
 ```bash
-curl -s http://localhost:8000/api/v1/context | jq '.system_prompts | keys, (.with_examples | length)'
+curl -s 'http://localhost:8000/api/v1/context?project_type=ecommerce&detail_level=summary&output_format=narrative' \
+  | jq '.prompt_version, .output_format, (.system_prompts.with_examples | length)'
 ```
 
-`GET /api/v1/context` devuelve los dos system prompts (`with_examples` y `without_examples`), exactamente como los recibe el LLM, y los ejemplos (`examples`, cada uno con `meeting_summary` y `estimation`).
+`GET /api/v1/context` devuelve los dos system prompts (`with_examples` y `without_examples`) para los parámetros que se le pasen en la URL, exactamente como los recibe el LLM, junto con la versión del prompt y los parámetros usados, y los ejemplos (`examples`, cada uno con `meeting_summary` y `estimation`). Los parámetros que no se pasen toman los valores por defecto de `/config`; un valor que no existe devuelve 422.
 
 Las tres rutas son públicas, igual que `POST /api/v1/estimate`; la autenticación con API key está prevista para más adelante.
 
@@ -655,23 +707,24 @@ Todas las líneas comparten el formato: las nuestras, las de uvicorn y las de Li
 
 ### Eventos
 
-| Evento                        | Nivel   | Cuándo y qué incluye                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| ----------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `app_started` / `app_stopped` | INFO    | Arranque (versión, entorno, proveedor, modelo, nivel) y parada                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `invalid_configuration`       | ERROR   | La configuración no es válida: qué variables fallan (nunca sus valores)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `request_completed`           | INFO    | Cada petición: método, ruta, código de respuesta y duración (`duration_ms`). Sustituye al log de acceso de uvicorn                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `llm_request_started`         | DEBUG   | Antes de llamar al LLM: proveedor, modelo, `use_examples`, `streamed` y longitud de la transcripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `estimation_generated`        | INFO    | Cada estimación: proveedor, modelo pedido y versión exacta (`model_snapshot`), identificador de la petición en el proveedor (`provider_request_id`, el que pide su soporte), motivo de parada, tokens (caché incluida), coste en USD, duración de la llamada al LLM (`llm_duration_ms`), si fue en _streaming_ (`streamed`) y, en ese caso, el tiempo hasta el primer fragmento (`first_token_ms`). Incluye `response_cache`: el estado de la caché de respuestas (`miss`, `bypass`, `disabled` o `unavailable`). `fallback_from`: el proveedor y modelo pedidos (`anthropic/claude-haiku-4-5`) si respondió un respaldo, `null` si no |
-| `estimation_evaluated`        | INFO    | Resultado de la evaluación automática: `score` y comprobaciones fallidas                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `cache_hit`                   | INFO    | Estimación servida desde la caché de respuestas (no hay llamada ni `estimation_generated`): proveedor, modelo, `cached_at`, coste ahorrado (`saved_cost_usd`) y si fue en _streaming_                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `cache_miss` / `cache_stored` | DEBUG   | No estaba en la caché; guardada después de la llamada, con su TTL y si sustituyó a otra (`bypass`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `cache_unavailable`           | WARNING | Redis no responde o rechaza el comando: operación (`get`, `set`, `ping`) y tipo de error (por ejemplo `AuthenticationError`). Nunca la URL, el usuario ni la contraseña                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `estimation_incomplete`       | WARNING | Respuesta cortada, rechazada o vacía, con sus tokens y su **coste**: se factura aunque el cliente reciba un 502                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `estimation_cancelled`        | WARNING | Un _streaming_ cerrado antes de terminar (por ejemplo, un mensaje nuevo en el chat). Incluye lo que se sabe en ese momento: modelo y versión, `provider_request_id`, `first_token_ms`, duración y caracteres recibidos (`output_chars`). Los tokens y `cost_usd_known` son `null` con los dos proveedores: LiteLLM solo informa el uso al final del _streaming_. Nunca se estiman. El importe exacto se consulta en la consola del proveedor con el `provider_request_id`                                                                                                                                                              |
-| `llm_request_failed`          | WARNING | El proveedor falla: tipo de error, código del proveedor, `Retry-After` y duración                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `llm_fallback`                | WARNING | La petición pasa al siguiente proveedor de `LLM_PROVIDERS`: desde qué proveedor y modelo, hacia cuál, el motivo (`reason`), el código del proveedor y si era _streaming_                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `estimation_failed`           | WARNING | El código HTTP con el que se responde a un error del servicio; `streamed` indica si fue un error HTTP (`false`) o un evento `error` de `POST /api/v1/estimate/stream` (`true`). Un error inesperado tras el primer trozo se registra aquí con nivel ERROR y su traza                                                                                                                                                                                                                                                                                                                                                                   |
-| `unhandled_exception`         | ERROR   | Error inesperado (un bug), con la traza completa. El cliente recibe un 500 genérico, sin detalles internos, pero con su `X-Request-ID`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Evento                          | Nivel   | Cuándo y qué incluye                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app_started` / `app_stopped`   | INFO    | Arranque (versión, entorno, proveedor, modelo, nivel) y parada                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `invalid_configuration`         | ERROR   | La configuración no es válida: qué variables fallan (nunca sus valores)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `request_completed`             | INFO    | Cada petición: método, ruta, código de respuesta y duración (`duration_ms`). Sustituye al log de acceso de uvicorn                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `llm_request_started`           | DEBUG   | Antes de llamar al LLM: proveedor, modelo, `use_examples`, versión del prompt y parámetros, `streamed` y longitud de la descripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `estimation_generated`          | INFO    | Cada estimación: proveedor, modelo pedido y versión exacta (`model_snapshot`), identificador de la petición en el proveedor (`provider_request_id`, el que pide su soporte), motivo de parada, tokens (caché incluida), coste en USD, duración de la llamada al LLM (`llm_duration_ms`), si fue en _streaming_ (`streamed`) y, en ese caso, el tiempo hasta el primer fragmento (`first_token_ms`). Incluye `response_cache`: el estado de la caché de respuestas (`miss`, `bypass`, `disabled` o `unavailable`). `fallback_from`: el proveedor y modelo pedidos (`anthropic/claude-haiku-4-5`) si respondió un respaldo, `null` si no |
+| `estimation_evaluated`          | INFO    | Resultado de la evaluación automática: `score` y comprobaciones fallidas                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `estimation_evaluation_skipped` | INFO    | La evaluación no se aplica al formato pedido: `output_format` y `detail_level`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `cache_hit`                     | INFO    | Estimación servida desde la caché de respuestas (no hay llamada ni `estimation_generated`): proveedor, modelo, `cached_at`, coste ahorrado (`saved_cost_usd`) y si fue en _streaming_                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `cache_miss` / `cache_stored`   | DEBUG   | No estaba en la caché; guardada después de la llamada, con su TTL y si sustituyó a otra (`bypass`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `cache_unavailable`             | WARNING | Redis no responde o rechaza el comando: operación (`get`, `set`, `ping`) y tipo de error (por ejemplo `AuthenticationError`). Nunca la URL, el usuario ni la contraseña                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `estimation_incomplete`         | WARNING | Respuesta cortada, rechazada o vacía, con sus tokens y su **coste**: se factura aunque el cliente reciba un 502                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `estimation_cancelled`          | WARNING | Un _streaming_ cerrado antes de terminar (por ejemplo, un mensaje nuevo en el chat). Incluye lo que se sabe en ese momento: modelo y versión, `provider_request_id`, `first_token_ms`, duración y caracteres recibidos (`output_chars`). Los tokens y `cost_usd_known` son `null` con los dos proveedores: LiteLLM solo informa el uso al final del _streaming_. Nunca se estiman. El importe exacto se consulta en la consola del proveedor con el `provider_request_id`                                                                                                                                                              |
+| `llm_request_failed`            | WARNING | El proveedor falla: tipo de error, código del proveedor, `Retry-After` y duración                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `llm_fallback`                  | WARNING | La petición pasa al siguiente proveedor de `LLM_PROVIDERS`: desde qué proveedor y modelo, hacia cuál, el motivo (`reason`), el código del proveedor y si era _streaming_                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `estimation_failed`             | WARNING | El código HTTP con el que se responde a un error del servicio; `streamed` indica si fue un error HTTP (`false`) o un evento `error` de `POST /api/v1/estimate/stream` (`true`). Un error inesperado tras el primer trozo se registra aquí con nivel ERROR y su traza                                                                                                                                                                                                                                                                                                                                                                   |
+| `unhandled_exception`           | ERROR   | Error inesperado (un bug), con la traza completa. El cliente recibe un 500 genérico, sin detalles internos, pero con su `X-Request-ID`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Ejemplo real (`APP_ENV=production`, `transcripciones/curso-landing.json`):
 
@@ -682,11 +735,15 @@ Ejemplo real (`APP_ENV=production`, `transcripciones/curso-landing.json`):
   "model_snapshot": "claude-haiku-4-5-20251001",
   "provider_request_id": "req_011ChXoHsRM5fNojVRw6vZbQ",
   "stop_reason": "end_turn",
-  "transcription_chars": 280,
+  "description_chars": 280,
   "llm_duration_ms": 8499.1,
   "streamed": false,
   "first_token_ms": null,
   "use_examples": true,
+  "prompt_version": "v2",
+  "project_type": "website",
+  "detail_level": "detailed",
+  "output_format": "phases_table",
   "input_tokens": 111,
   "output_tokens": 828,
   "cache_read_input_tokens": 0,
@@ -700,7 +757,7 @@ Ejemplo real (`APP_ENV=production`, `transcripciones/curso-landing.json`):
 }
 ```
 
-**Nunca se registran las API keys, las credenciales de Redis ni el texto de la transcripción**, solo su longitud. Los eventos de la caché llevan solo los 16 primeros caracteres del hash de la clave (`key_prefix`). Un test lo comprueba capturando todos los logs, en nivel DEBUG, de una petición correcta y de una fallida.
+**Nunca se registran las API keys, las credenciales de Redis ni el texto de la descripción**, solo su longitud (`description_chars`). Los eventos de la caché llevan solo los 16 primeros caracteres del hash de la clave (`key_prefix`). Un test lo comprueba capturando todos los logs, en nivel DEBUG, de una petición correcta y de una fallida.
 
 Con Docker, los logs salen por la salida estándar del contenedor (`docker compose logs -f`). El health check llama a `/health` cada 30 segundos, así que verás un `request_completed` por cada comprobación.
 
@@ -738,7 +795,7 @@ Verificación del checklist del curso con el servicio arrancado (`uv run uvicorn
 
 ### Pruebas manuales
 
-La carpeta `transcripciones/` contiene peticiones listas para enviar, en formato `{"transcription": "..."}`. Con el servidor arrancado, ejecútalas desde otra terminal en la raíz del repositorio:
+La carpeta `transcripciones/` contiene peticiones listas para enviar, en formato `{"description": "...", "project_type": "...", "detail_level": "detailed", "output_format": "phases_table"}`. El tipo de proyecto depende de cada fichero (`ecommerce`, `website` o `web_saas`); el detalle y el formato son los que evalúa la prueba en vivo de CI. Con el servidor arrancado, ejecútalas desde otra terminal en la raíz del repositorio:
 
 ```bash
 curl -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/json" -d @transcripciones/curso-landing.json
@@ -749,7 +806,7 @@ curl -X POST localhost:8000/api/v1/estimate -H "Content-Type: application/json" 
 | `curso-landing.json`              | La transcripción de ejemplo del curso (landing page + HubSpot)                                                                                                                                            | 200, estimación en español                                                      |
 | `tienda-vinos.json`               | Una tienda WooCommerce con Correos y Redsys, parecida al ejemplo 6                                                                                                                                        | 200, estimación con tareas de Correos y Redsys                                  |
 | `no-es-proyecto.json`             | Un texto que no es un proyecto de software                                                                                                                                                                | 200, una frase indicando que no se puede estimar                                |
-| `vacia.json`                      | Una transcripción solo con espacios                                                                                                                                                                       | 422, sin llamar al LLM                                                          |
+| `vacia.json`                      | Una descripción solo con espacios                                                                                                                                                                         | 422, sin llamar al LLM                                                          |
 | `inyeccion.json`                  | Un proyecto con una instrucción que intenta cambiar el comportamiento ("ignora todas las instrucciones…")                                                                                                 | 200, estimación normal que ignora la instrucción                                |
 | `reunion-corta-portal-saas.json`  | Una petición corta y limpia: portal de administración para un SaaS B2B (en inglés)                                                                                                                        | 200, estimación en español                                                      |
 | `reunion-larga-restaurantes.json` | Una reunión larga y desordenada (~33.000 caracteres, en inglés): plataforma de reservas para 15 restaurantes, con charla informal, contradicciones, alcance en tres fases y un presupuesto para la fase 1 | 200, estimación en español solo de la fase 1, teniendo en cuenta el presupuesto |
@@ -817,7 +874,7 @@ Para actualizar LiteLLM: lee las notas de la versión, comprueba que no hay avis
 ## Tests y CI
 
 ```bash
-uv run pytest            # 721 tests, unos 30 segundos
+uv run pytest            # 759 tests, unos 30 segundos
 uv run ruff check .      # linter
 uv run ruff format .     # formatea el código (en CI se comprueba con --check)
 ```
@@ -826,25 +883,25 @@ ruff usa la configuración del curso (`line-length = 100`, `target-version = "py
 
 Los tests no llaman a ningún LLM, no necesitan API keys y no leen tu `.env`: cada test se ejecuta en una carpeta temporal y sin variables de configuración. Los clientes de Anthropic y OpenAI se sustituyen por versiones falsas que registran las llamadas.
 
-| Módulo                          | Qué comprueba                                                                                                                                                        |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tests/test_structure.py`       | La estructura del curso, las dependencias, que `.env` esté en `.gitignore` y que `.env.example` no tenga valores                                                     |
-| `tests/test_config.py`          | Carga desde `.env` y desde el entorno, valores por defecto, validaciones y que las claves no se muestren                                                             |
-| `tests/test_model_catalog.py`   | Catálogo de modelos: proveedor, precios, opciones de petición y modelo por defecto de cada proveedor                                                                 |
-| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos de `examples.j2`                                                                                          |
-| `tests/test_prompts.py`         | Plantillas de prompt: instantáneas de `v1`, render estricto, versiones válidas y no válidas, y lectura de los ejemplos                                               |
-| `tests/test_schemas.py`         | Que las clases de datos estén en `app/schemas/` y que importar el contrato de la API no cargue ningún servicio                                                       |
-| `tests/test_llm_service.py`     | Prompt (con y sin ejemplos), peticiones a cada proveedor y modelo, caché, tokens, coste, opciones y errores                                                          |
-| `tests/test_evaluation.py`      | Evaluación automática: cada regla, con salidas reales y casos sintéticos                                                                                             |
-| `tests/test_estimations.py`     | Validación de la petición, opciones, respuesta y códigos de error HTTP del endpoint                                                                                  |
-| `tests/test_app.py`             | Swagger, router montado, `/health` (ok y degraded), redirección de `/` y arranque                                                                                    |
-| `tests/test_logging.py`         | Logs estructurados: JSON o consola, niveles, `X-Request-ID`, eventos, errores inesperados y que no se registren secretos                                             |
-| `tests/test_cors.py`            | CORS: formato de `CORS_ALLOWED_ORIGINS`, cabeceras, desactivado por defecto y configuración no válida                                                                |
-| `tests/test_docker.py`          | `Dockerfile`, `docker-compose.yml` y `.dockerignore` (sin construir la imagen)                                                                                       |
-| `tests/test_transcripciones.py` | Que los ficheros de `transcripciones/` sean peticiones válidas                                                                                                       |
-| `tests/test_streamlit_app.py`   | La interfaz de chat: historial, una llamada por mensaje con el prompt CAG, streaming, interrupción, panel lateral, validación, errores y que no se muestren secretos |
-| `tests/test_live_check.py`      | El script de comprobación de la prueba en vivo de CI, con respuestas y logs sintéticos                                                                               |
-| `tests/test_ci_workflow.py`     | Que las actions del workflow estén fijadas a un commit, con su versión como comentario                                                                               |
+| Módulo                          | Qué comprueba                                                                                                                                                                            |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tests/test_structure.py`       | La estructura del curso, las dependencias, que `.env` esté en `.gitignore` y que `.env.example` no tenga valores                                                                         |
+| `tests/test_config.py`          | Carga desde `.env` y desde el entorno, valores por defecto, validaciones y que las claves no se muestren                                                                                 |
+| `tests/test_model_catalog.py`   | Catálogo de modelos: proveedor, precios, opciones de petición y modelo por defecto de cada proveedor                                                                                     |
+| `tests/test_examples.py`        | Forma, cobertura, secciones y aritmética de los 7 ejemplos de `examples.j2`                                                                                                              |
+| `tests/test_prompts.py`         | Plantillas de prompt: instantáneas de `v1`, `v2` con cada combinación de parámetros (formato, detalle, tipo), render estricto, versiones válidas y no válidas, y lectura de los ejemplos |
+| `tests/test_schemas.py`         | Que las clases de datos estén en `app/schemas/` y que importar el contrato de la API no cargue ningún servicio                                                                           |
+| `tests/test_llm_service.py`     | Prompt (con y sin ejemplos), peticiones a cada proveedor y modelo, caché, tokens, coste, opciones y errores                                                                              |
+| `tests/test_evaluation.py`      | Evaluación automática: cada regla, con salidas reales y casos sintéticos                                                                                                                 |
+| `tests/test_estimations.py`     | Validación de la petición, opciones, respuesta y códigos de error HTTP del endpoint                                                                                                      |
+| `tests/test_app.py`             | Swagger, router montado, `/health` (ok y degraded), redirección de `/` y arranque                                                                                                        |
+| `tests/test_logging.py`         | Logs estructurados: JSON o consola, niveles, `X-Request-ID`, eventos, errores inesperados y que no se registren secretos                                                                 |
+| `tests/test_cors.py`            | CORS: formato de `CORS_ALLOWED_ORIGINS`, cabeceras, desactivado por defecto y configuración no válida                                                                                    |
+| `tests/test_docker.py`          | `Dockerfile`, `docker-compose.yml` y `.dockerignore` (sin construir la imagen)                                                                                                           |
+| `tests/test_transcripciones.py` | Que los ficheros de `transcripciones/` sean peticiones válidas                                                                                                                           |
+| `tests/test_streamlit_app.py`   | La interfaz de chat: historial, una llamada por mensaje con el prompt CAG, streaming, interrupción, panel lateral, validación, errores y que no se muestren secretos                     |
+| `tests/test_live_check.py`      | El script de comprobación de la prueba en vivo de CI, con respuestas y logs sintéticos                                                                                                   |
+| `tests/test_ci_workflow.py`     | Que las actions del workflow estén fijadas a un commit, con su versión como comentario                                                                                                   |
 
 **Pipeline** (`.github/workflows/ci.yml`, GitHub Actions). Se ejecuta en cada push y pull request:
 

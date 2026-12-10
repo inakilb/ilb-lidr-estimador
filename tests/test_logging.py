@@ -19,6 +19,7 @@ from app.schemas.results import EstimationResult
 from app.services import llm_service as svc
 from helpers import (
     FAKE_ANTHROPIC_KEY,
+    PARAMS,
     FakeAnthropicStream,
     FakeOpenAIStream,
     anthropic_response,
@@ -40,8 +41,12 @@ GENERATED_KEYS = {
     "provider_request_id",
     "stop_reason",
     "use_examples",
+    "prompt_version",
+    "project_type",
+    "detail_level",
+    "output_format",
     "streamed",
-    "transcription_chars",
+    "description_chars",
     "input_tokens",
     "output_tokens",
     "cache_read_input_tokens",
@@ -56,7 +61,11 @@ CANCELLED_KEYS = {
     "model_snapshot",
     "provider_request_id",
     "use_examples",
-    "transcription_chars",
+    "prompt_version",
+    "project_type",
+    "detail_level",
+    "output_format",
+    "description_chars",
     "output_chars",
     "first_token_ms",
     "llm_duration_ms",
@@ -185,7 +194,7 @@ def test_litellm_logs_once_in_the_shared_format(json_logs):
 @pytest.fixture
 def fake_service(monkeypatch):
     def install(behavior=None):
-        def fake(transcription, settings, **options):
+        def fake(description, settings, **options):
             if isinstance(behavior, BaseException):
                 raise behavior
             get_logger("app.services.llm_service").info("inside_the_service")
@@ -198,6 +207,7 @@ def fake_service(monkeypatch):
                 cache_read_input_tokens=0,
                 cache_creation_input_tokens=0,
                 estimated_cost_usd=0.0,
+                prompt_version="v2",
             )
 
         monkeypatch.setattr(est, "generate_estimation", fake)
@@ -208,7 +218,7 @@ def fake_service(monkeypatch):
 def test_generated_request_id_in_header_and_events(api_client, fake_service, caplog):
     fake_service()
     with caplog.at_level(logging.INFO, logger="app"):
-        response = api_client.post(URL, json={"transcription": TRANSCRIPTION})
+        response = api_client.post(URL, json={**PARAMS, "description": TRANSCRIPTION})
     request_id = response.headers["X-Request-ID"]
     assert uuid.UUID(request_id).version == 4
     [inside] = events(caplog, "inside_the_service")
@@ -244,7 +254,7 @@ def test_unsafe_header_replaced_end_to_end(api_client):
 
 def test_request_id_on_error_responses(api_client, caplog):
     with caplog.at_level(logging.INFO, logger="app"):
-        response = api_client.post(URL, json={"transcription": "short"})
+        response = api_client.post(URL, json={**PARAMS, "description": "short"})
     assert response.status_code == 422 and "X-Request-ID" in response.headers
     assert events(caplog, "request_completed")[0]["status_code"] == 422
 
@@ -252,7 +262,7 @@ def test_request_id_on_error_responses(api_client, caplog):
 def test_unhandled_exception_logged_once_with_generic_500(api_client, fake_service, caplog):
     fake_service(RuntimeError("internal detail: /srv/secret/path"))
     with caplog.at_level(logging.INFO, logger="app"):
-        response = api_client.post(URL, json={"transcription": TRANSCRIPTION})
+        response = api_client.post(URL, json={**PARAMS, "description": TRANSCRIPTION})
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal server error."}
     request_id = response.headers["X-Request-ID"]
@@ -278,7 +288,7 @@ def test_estimation_generated_has_every_field(fake_anthropic, caplog):
     with caplog.at_level(logging.DEBUG, logger="app"):
         svc.generate_estimation(TRANSCRIPTION, make_settings())
     [started] = events(caplog, "llm_request_started")
-    assert started["level"] == "debug" and started["transcription_chars"] == len(TRANSCRIPTION)
+    assert started["level"] == "debug" and started["description_chars"] == len(TRANSCRIPTION)
     [generated] = events(caplog, "estimation_generated")
     assert GENERATED_KEYS <= generated.keys() and generated["level"] == "info"
     assert generated["model_snapshot"] == "snapshot"
@@ -347,7 +357,7 @@ def test_incomplete_answer_logs_its_cost(request, install, settings, response, r
 def test_provider_failure_logged_once_each_layer(api_client, fake_anthropic, caplog):
     fake_anthropic(status_error(litellm.RateLimitError, 429, headers={"retry-after": "30"}))
     with caplog.at_level(logging.INFO, logger="app"):
-        response = api_client.post(URL, json={"transcription": TRANSCRIPTION})
+        response = api_client.post(URL, json={**PARAMS, "description": TRANSCRIPTION})
     assert response.status_code == 503
     [failed] = events(caplog, "llm_request_failed")
     assert failed["level"] == "warning" and failed["provider"] == "anthropic"
@@ -362,7 +372,7 @@ def test_provider_failure_logged_once_each_layer(api_client, fake_anthropic, cap
 
 def test_errors_not_logged_by_the_service_keep_their_message(api_client, caplog):
     with caplog.at_level(logging.INFO, logger="app"):
-        api_client.post(URL, json={"transcription": TRANSCRIPTION, "model": "gpt-6-luna"})
+        api_client.post(URL, json={**PARAMS, "description": TRANSCRIPTION, "model": "gpt-6-luna"})
     [mapped] = events(caplog, "estimation_failed")
     assert mapped["status_code"] == 422 and mapped["error_type"] == "UnsupportedModelError"
     assert "gpt-6-luna" in mapped["error"]
@@ -479,9 +489,9 @@ def test_no_key_or_transcription_in_logs(api_client, fake_anthropic, monkeypatch
     buffer = io.StringIO()
     configure_logging("production", "DEBUG", stream=buffer)
     fake_anthropic()
-    assert api_client.post(URL, json={"transcription": TRANSCRIPTION}).status_code == 200
+    assert api_client.post(URL, json={**PARAMS, "description": TRANSCRIPTION}).status_code == 200
     fake_anthropic(status_error(litellm.AuthenticationError, 401))
-    assert api_client.post(URL, json={"transcription": TRANSCRIPTION}).status_code == 502
+    assert api_client.post(URL, json={**PARAMS, "description": TRANSCRIPTION}).status_code == 502
     output = buffer.getvalue()
     assert "estimation_generated" in output and "llm_request_failed" in output
     assert FAKE_ANTHROPIC_KEY not in output

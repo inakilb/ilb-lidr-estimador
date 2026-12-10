@@ -3,9 +3,13 @@
 The prompts are software artifacts kept apart from the code: `app/prompts/<use_case>/<version>/`
 holds one template per message. For the estimation use case:
 
-    estimation/v1/system.j2    role, rules, output format, handling of the transcription
-    estimation/v1/examples.j2  the CAG examples, plain text, included by system.j2
-    estimation/v1/user.j2      the block that wraps the transcription
+    estimation/<version>/system.j2    role, rules, output format, handling of the user text
+    estimation/<version>/examples.j2  the CAG examples, plain text, included by system.j2
+    estimation/<version>/user.j2      the block that wraps the description
+
+v1 is the pre-session-4 prompt (no parameters); v2, the default, follows the request's prompt
+parameters (project type, detail level, output format) and wraps the description in
+<project_description>.
 
 This module is the only code that reads them. A version is never edited to change behaviour: a
 new behaviour, including other examples, goes into a new folder (`v2/`), and the version name is
@@ -21,11 +25,13 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from app.schemas.estimation import EstimationRequest
+from app.schemas.parameters import DEFAULT_PROMPT_PARAMETERS, PromptParameters
 from app.schemas.prompts import EstimationExample
 
 PROMPTS_DIR = Path(__file__).resolve().parent
 USE_CASE = "estimation"
-DEFAULT_PROMPT_VERSION = "v1"
+# v2 (session 4) follows the prompt parameters; v1 is kept unchanged.
+DEFAULT_PROMPT_VERSION = "v2"
 
 _VERSION_RE = re.compile(r"v[1-9][0-9]*")
 _EXAMPLE_OPEN_RE = re.compile(r"<example\b")
@@ -66,16 +72,42 @@ def _template(version: str, name: str):
     return _env.get_template(f"{USE_CASE}/{version}/{name}")
 
 
-def render_system_prompt(use_examples: bool = True, version: str = DEFAULT_PROMPT_VERSION) -> str:
-    """The system prompt of a version, with or without its examples."""
-    return _template(version, "system.j2").render(use_examples=use_examples)
+def _parameter_values(parameters: PromptParameters) -> dict[str, str]:
+    return {
+        "project_type": parameters.project_type.value,
+        "detail_level": parameters.detail_level.value,
+        "output_format": parameters.output_format.value,
+    }
 
 
-def render_user_message(transcription: str, version: str = DEFAULT_PROMPT_VERSION) -> str:
-    """The user message wrapping the transcription. Rejects empty input before rendering."""
-    if not transcription or not transcription.strip():
-        raise ValueError("The transcription is empty.")
-    return _template(version, "user.j2").render(transcription=transcription.strip())
+def render_system_prompt(
+    use_examples: bool = True,
+    parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS,
+    version: str = DEFAULT_PROMPT_VERSION,
+) -> str:
+    """The system prompt of a version for some prompt parameters, with or without its examples.
+
+    Versions that do not use the parameters (v1) ignore them.
+    """
+    template = _template(version, "system.j2")
+    return template.render(use_examples=use_examples, **_parameter_values(parameters))
+
+
+def render_user_message(
+    description: str,
+    version: str = DEFAULT_PROMPT_VERSION,
+    parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS,
+) -> str:
+    """The user message wrapping the description. Rejects empty input before rendering.
+
+    The text is also passed as `transcription`, the name v1's template uses.
+    """
+    if not description or not description.strip():
+        raise ValueError("The description is empty.")
+    text = description.strip()
+    return _template(version, "user.j2").render(
+        description=text, transcription=text, **_parameter_values(parameters)
+    )
 
 
 def render_estimation_prompt(
@@ -83,8 +115,8 @@ def render_estimation_prompt(
 ) -> tuple[str, str]:
     """`(system, user)` for a request, to send as separate system and user messages."""
     return (
-        render_system_prompt(request.use_examples, version),
-        render_user_message(request.transcription, version),
+        render_system_prompt(request.use_examples, request.parameters, version),
+        render_user_message(request.description, version, request.parameters),
     )
 
 

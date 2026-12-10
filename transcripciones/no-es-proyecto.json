@@ -1,3 +1,6 @@
 {
-  "transcription": "Hola, ¿qué tiempo va a hacer mañana en Madrid? Estoy pensando si llevar paraguas a la reunión."
+  "description": "Hola, ¿qué tiempo va a hacer mañana en Madrid? Estoy pensando si llevar paraguas a la reunión.",
+  "project_type": "website",
+  "detail_level": "detailed",
+  "output_format": "phases_table"
 }

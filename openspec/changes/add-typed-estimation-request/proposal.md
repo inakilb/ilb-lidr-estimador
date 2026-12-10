@@ -35,6 +35,7 @@ None.
 - `response-cache`: the parameters change the key (through the prompt).
 - `config-endpoints`: parameter values and defaults in `/config`; `/context` per parameters.
 - `estimation-evaluation`: when the evaluation runs.
+- `estimation-examples`: each prompt version owns its copy of the examples (`v2` starts with `v1`'s).
 - `streamlit-chat`: the three selectors, the prompt shown for them, the `description` validation warning.
 - `estimation-report`: parameters and prompt version in both reports.
 - `structured-logging`: renamed and added event fields.

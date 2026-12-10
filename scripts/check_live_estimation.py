@@ -38,7 +38,10 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--headers", required=True, type=Path, help="response headers (curl -D)")
     parser.add_argument("--log", required=True, type=Path, help="server log (JSON lines)")
     parser.add_argument(
-        "--transcription", required=True, type=Path, help='request body {"transcription": ...}'
+        "--transcription",
+        required=True,
+        type=Path,
+        help='request body {"description": ..., "project_type": ..., ...}',
     )
     parser.add_argument("--min-score", default="0.8", help="minimum validation.score, 0 to 1")
     return parser.parse_args(argv)
@@ -195,7 +198,7 @@ def check(args: argparse.Namespace) -> tuple[list[str], list[str], dict[str, Any
     if key and any(key in text for text in haystacks):
         failures.append("the API key appears in the server log")
     try:
-        transcription = json.loads(args.transcription.read_text(encoding="utf-8"))["transcription"]
+        transcription = json.loads(args.transcription.read_text(encoding="utf-8"))["description"]
     except (OSError, json.JSONDecodeError, KeyError, TypeError) as e:
         failures.append(f"cannot read the transcription file: {e}")
     else:

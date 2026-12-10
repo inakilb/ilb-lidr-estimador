@@ -76,7 +76,7 @@ render_estimation_prompt(request, version=DEFAULT_PROMPT_VERSION) -> (system, us
 load_examples(version=DEFAULT_PROMPT_VERSION)
 ```
 
-Every render receives the same context (`use_examples`, the three parameter values, `description`); a template uses what it needs. `v1` templates name the text `transcription`, so the loader also passes the description as `transcription`: the only concession to the old version, documented in the loader. `StrictUndefined` still catches a variable that is really missing.
+System templates receive `use_examples` and the three parameter values; user templates receive the three parameter values and `description`; a template uses what it needs. `v1` templates name the text `transcription`, so the loader also passes the description as `transcription`: the only concession to the old version, documented in the loader. `StrictUndefined` still catches a variable that is really missing.
 
 ### Service
 
@@ -110,7 +110,7 @@ Each `transcripciones/*.json` file holds `description` and the three parameters 
 ## Risks / Trade-offs
 
 - [Breaking change for API clients] → there are no external clients; every client in the repo moves in this change. The 422 names the missing fields.
-- [The examples use the full format; a `summary` or `narrative` request may copy their table] → the `v2` intro says to follow the requested format and detail over the examples' layout; checked by hand on real outputs during apply (one estimation per format).
+- [The examples use the full format; a `summary` or `narrative` request may copy their table] → the `v2` intro says to follow the requested format and detail over the examples' layout. Checked on real outputs during apply (`tienda-vinos.json`, `claude-haiku-4-5`): `phases_table`/`detailed`, `line_items`/`medium` and `narrative`/`summary` each followed its format and section list, but `medium` kept 3 to 5 items per list instead of at most three, anchored by the examples even after a stricter wording. Accepted for now; structured output (live session) is the real fix.
 - [More prompt variants dilute the providers' prompt cache] → each variant is cached on its own; acceptable for a course project. `use_examples` already doubled the variants.
 - [`DEFAULT_PROMPT_PARAMETERS` looks like an API default] → the API has no default; the constant is documented as the default for `/context`, `/config` suggestions and internal callers only.
 - [Evaluation coverage drops for non-table formats] → logged as skipped; covered later by structured output.

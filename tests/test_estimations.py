@@ -11,6 +11,13 @@ from pydantic import SecretStr
 import app.routers.estimations as est
 from app.config import Settings
 from app.main import app
+from app.schemas.parameters import (
+    DEFAULT_PROMPT_PARAMETERS,
+    DetailLevel,
+    OutputFormat,
+    ProjectType,
+    PromptParameters,
+)
 from app.schemas.results import EstimationResult
 from app.services.evaluation import evaluate_estimation
 from app.services.llm_service import (
@@ -20,7 +27,7 @@ from app.services.llm_service import (
     UnsupportedModelError,
     UnsupportedProviderError,
 )
-from helpers import FAKE_ANTHROPIC_KEY
+from helpers import FAKE_ANTHROPIC_KEY, PARAMS
 
 URL = "/api/v1/estimate"
 VALID_TRANSCRIPTION = "Necesitamos una web corporativa con blog, formulario y área de clientes."
@@ -33,6 +40,7 @@ RESULT = EstimationResult(
     cache_read_input_tokens=6736,
     cache_creation_input_tokens=0,
     estimated_cost_usd=0.0049,
+    prompt_version="v2",
 )
 
 
@@ -42,8 +50,8 @@ def service(monkeypatch):
     calls = []
 
     def install(behavior=RESULT):
-        def fake(transcription, settings, **options):
-            calls.append((transcription, settings, options))
+        def fake(description, settings, **options):
+            calls.append((description, settings, options))
             if isinstance(behavior, BaseException):
                 raise behavior
             # Like the real service: evaluate unless the request skipped it.
@@ -51,7 +59,10 @@ def service(monkeypatch):
                 evaluate_estimation(behavior.estimation) if options.get("evaluate", True) else None
             )
             return replace(
-                behavior, use_examples=options.get("use_examples", True), evaluation=evaluation
+                behavior,
+                use_examples=options.get("use_examples", True),
+                parameters=options.get("parameters", behavior.parameters),
+                evaluation=evaluation,
             )
 
         monkeypatch.setattr(est, "generate_estimation", fake)
@@ -63,7 +74,7 @@ def service(monkeypatch):
 def test_success_returns_course_fields_and_extras(api_client, service):
     calls = service()
     response = api_client.post(
-        URL, json={"transcription": f"  {VALID_TRANSCRIPTION}  ", "extra": "ignored"}
+        URL, json={**PARAMS, "description": f"  {VALID_TRANSCRIPTION}  ", "extra": "ignored"}
     )
     assert response.status_code == 200
     body = response.json()
@@ -75,12 +86,18 @@ def test_success_returns_course_fields_and_extras(api_client, service):
         "estimated_cost_usd",
         "generated_at",
         "use_examples",
+        "prompt_version",
+        "project_type",
+        "detail_level",
+        "output_format",
         "llm_duration_ms",
         "first_token_ms",
         "validation",
         "cache",
         "fallback",
     }
+    assert body["prompt_version"] == "v2"
+    assert {k: body[k] for k in PARAMS} == PARAMS
     assert body["cache"] == {"status": "disabled"}
     assert body["fallback"] is None
     assert (body["estimation"], body["model"], body["provider"]) == (
@@ -105,10 +122,10 @@ def test_success_returns_course_fields_and_extras(api_client, service):
     "body",
     [
         {},
-        {"transcription": ""},
-        {"transcription": "   \n"},
-        {"transcription": "x" * 50_001},
-        {"transcription": 123},
+        {**PARAMS, "description": ""},
+        {**PARAMS, "description": "   \n"},
+        {**PARAMS, "description": "x" * 50_001},
+        {**PARAMS, "description": 123},
     ],
     ids=["missing", "empty", "whitespace", "too-long", "not-a-string"],
 )
@@ -125,7 +142,7 @@ def test_invalid_request_is_422_without_calling_the_service(api_client, service,
 )
 def test_too_short_is_422_with_minimum_in_message(api_client, service, transcription):
     calls = service()
-    response = api_client.post(URL, json={"transcription": transcription})
+    response = api_client.post(URL, json={**PARAMS, "description": transcription})
     assert response.status_code == 422
     assert "at least 50 characters" in response.text
     assert calls == []
@@ -133,14 +150,14 @@ def test_too_short_is_422_with_minimum_in_message(api_client, service, transcrip
 
 def test_minimum_length_accepted_and_trimmed(api_client, service):
     calls = service()
-    response = api_client.post(URL, json={"transcription": "  " + "y" * 50 + "  "})
+    response = api_client.post(URL, json={**PARAMS, "description": "  " + "y" * 50 + "  "})
     assert response.status_code == 200
     assert calls[0][0] == "y" * 50
 
 
 def test_max_length_accepted(api_client, service):
     service()
-    assert api_client.post(URL, json={"transcription": "x" * 50_000}).status_code == 200
+    assert api_client.post(URL, json={**PARAMS, "description": "x" * 50_000}).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -180,7 +197,7 @@ def test_max_length_accepted(api_client, service):
 )
 def test_service_errors_mapped_to_http(api_client, service, error, status, retry_after):
     service(error)
-    response = api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION})
+    response = api_client.post(URL, json={**PARAMS, "description": VALID_TRANSCRIPTION})
     assert response.status_code == status
     assert response.json()["detail"] == str(error)
     assert response.headers.get("retry-after") == retry_after
@@ -207,7 +224,7 @@ def test_invalid_configuration_is_500_without_secrets(monkeypatch, service, brok
     service()
     monkeypatch.setattr(est, "get_settings", broken)
     with TestClient(app) as client:
-        response = client.post(URL, json={"transcription": VALID_TRANSCRIPTION})
+        response = client.post(URL, json={**PARAMS, "description": VALID_TRANSCRIPTION})
     assert response.status_code == 500
     assert response.json()["detail"].startswith("Service misconfigured:")
     assert "SECRET-VALUE" not in response.text and FAKE_ANTHROPIC_KEY not in response.text
@@ -215,7 +232,7 @@ def test_invalid_configuration_is_500_without_secrets(monkeypatch, service, brok
 
 def test_validation_reflects_the_evaluation(api_client, service):
     calls = service()  # RESULT.estimation is a bare title: an estimation missing most parts
-    body = api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION}).json()
+    body = api_client.post(URL, json={**PARAMS, "description": VALID_TRANSCRIPTION}).json()
     validation = body["validation"]
     assert validation["is_estimation"] is True
     assert 0 <= validation["score"] < 1 and validation["issues"]
@@ -245,9 +262,10 @@ def test_validation_of_a_non_estimation_answer(api_client, service):
         cache_read_input_tokens=0,
         cache_creation_input_tokens=0,
         estimated_cost_usd=0.0008,
+        prompt_version="v2",
     )
     service(refusal)
-    response = api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION})
+    response = api_client.post(URL, json={**PARAMS, "description": VALID_TRANSCRIPTION})
     assert response.status_code == 200
     assert response.json()["validation"] == {
         "is_estimation": False,
@@ -262,8 +280,9 @@ def test_validation_of_a_non_estimation_answer(api_client, service):
 
 def test_options_default_to_current_behavior(api_client, service):
     calls = service()
-    body = api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION}).json()
+    body = api_client.post(URL, json={**PARAMS, "description": VALID_TRANSCRIPTION}).json()
     assert calls[0][2] == {
+        "parameters": DEFAULT_PROMPT_PARAMETERS,
         "use_examples": True,
         "evaluate": True,
         "provider": None,
@@ -278,7 +297,8 @@ def test_options_are_passed_and_echoed(api_client, service):
     body = api_client.post(
         URL,
         json={
-            "transcription": VALID_TRANSCRIPTION,
+            **PARAMS,
+            "description": VALID_TRANSCRIPTION,
             "use_examples": False,
             "evaluate": False,
             "provider": "anthropic",
@@ -287,6 +307,7 @@ def test_options_are_passed_and_echoed(api_client, service):
         },
     ).json()
     assert calls[0][2] == {
+        "parameters": DEFAULT_PROMPT_PARAMETERS,
         "use_examples": False,
         "evaluate": False,
         "provider": "anthropic",
@@ -298,7 +319,7 @@ def test_options_are_passed_and_echoed(api_client, service):
 
 def test_blank_model_means_not_set(api_client, service):
     calls = service()
-    api_client.post(URL, json={"transcription": VALID_TRANSCRIPTION, "model": "   "})
+    api_client.post(URL, json={**PARAMS, "description": VALID_TRANSCRIPTION, "model": "   "})
     assert calls[0][2]["model"] is None
 
 
@@ -306,7 +327,7 @@ def test_disallowed_model_is_422(api_client, service):
     error = UnsupportedModelError("Model 'gpt-6-luna' belongs to the openai provider; ...")
     service(error)
     response = api_client.post(
-        URL, json={"transcription": VALID_TRANSCRIPTION, "model": "gpt-6-luna"}
+        URL, json={**PARAMS, "description": VALID_TRANSCRIPTION, "model": "gpt-6-luna"}
     )
     assert response.status_code == 422 and response.json()["detail"] == str(error)
 
@@ -330,7 +351,7 @@ def test_provider_not_configured_is_422(api_client, service):
     )
     service(error)
     response = api_client.post(
-        URL, json={"transcription": VALID_TRANSCRIPTION, "provider": "openai"}
+        URL, json={**PARAMS, "description": VALID_TRANSCRIPTION, "provider": "openai"}
     )
     assert response.status_code == 422 and response.json()["detail"] == str(error)
 
@@ -338,7 +359,7 @@ def test_provider_not_configured_is_422(api_client, service):
 def test_unknown_provider_rejected_by_the_schema(api_client, service):
     calls = service()
     response = api_client.post(
-        URL, json={"transcription": VALID_TRANSCRIPTION, "provider": "mistral"}
+        URL, json={**PARAMS, "description": VALID_TRANSCRIPTION, "provider": "mistral"}
     )
     assert response.status_code == 422
     assert calls == []
@@ -359,7 +380,7 @@ def test_cached_response_reports_the_saved_call(monkeypatch, fake_anthropic):
     app.dependency_overrides[settings_dependency] = lambda: settings
     try:
         with TestClient(app) as client:
-            body = {"transcription": VALID_TRANSCRIPTION}
+            body = {**PARAMS, "description": VALID_TRANSCRIPTION}
             first = client.post(URL, json=body).json()
             second = client.post(URL, json=body).json()
             bypass = client.post(URL, json={**body, "use_cache": False}).json()
@@ -412,7 +433,7 @@ def test_fallback_in_the_response(monkeypatch, fake_anthropic, fake_openai):
     app.dependency_overrides[settings_dependency] = lambda: settings
     try:
         with TestClient(app) as client:
-            body = client.post(URL, json={"transcription": VALID_TRANSCRIPTION}).json()
+            body = client.post(URL, json={**PARAMS, "description": VALID_TRANSCRIPTION}).json()
     finally:
         app.dependency_overrides.clear()
     assert (body["provider"], body["model"]) == ("openai", "gpt-4o-mini")
@@ -443,10 +464,72 @@ def test_gemini_provider_accepted(monkeypatch, fake_gemini):
     try:
         with TestClient(app) as http:
             response = http.post(
-                URL, json={"transcription": VALID_TRANSCRIPTION, "provider": "gemini"}
+                URL, json={**PARAMS, "description": VALID_TRANSCRIPTION, "provider": "gemini"}
             )
     finally:
         app.dependency_overrides.clear()
     assert response.status_code == 200
     assert response.json()["provider"] == "gemini"
     assert client.calls[0]["model"] == "gemini/gemini-3.5-flash-lite"
+
+
+# --------------------------------------------------------------------------- prompt parameters
+
+
+@pytest.mark.parametrize("missing", ["project_type", "detail_level", "output_format"])
+def test_prompt_parameter_required(api_client, service, missing):
+    calls = service()
+    body = {**PARAMS, "description": VALID_TRANSCRIPTION}
+    del body[missing]
+    response = api_client.post(URL, json=body)
+    assert response.status_code == 422
+    assert [e["loc"][-1] for e in response.json()["detail"]] == [missing]
+    assert calls == []
+
+
+def test_unknown_prompt_parameter_value_rejected(api_client, service):
+    calls = service()
+    body = {**PARAMS, "description": VALID_TRANSCRIPTION, "output_format": "pdf"}
+    response = api_client.post(URL, json=body)
+    assert response.status_code == 422
+    [error] = response.json()["detail"]
+    assert error["loc"][-1] == "output_format"
+    assert "phases_table" in error["msg"] and "narrative" in error["msg"]
+    assert calls == []
+
+
+def test_old_field_name_rejected(api_client, service):
+    calls = service()
+    response = api_client.post(URL, json={**PARAMS, "transcription": VALID_TRANSCRIPTION})
+    assert response.status_code == 422
+    assert [e["loc"][-1] for e in response.json()["detail"]] == ["description"]
+    assert calls == []
+
+
+def test_parameters_passed_to_the_service_and_echoed(api_client, service):
+    calls = service()
+    chosen = {"project_type": "ecommerce", "detail_level": "summary", "output_format": "narrative"}
+    body = api_client.post(URL, json={"description": VALID_TRANSCRIPTION, **chosen}).json()
+    assert calls[0][2]["parameters"] == PromptParameters(
+        ProjectType.ECOMMERCE, DetailLevel.SUMMARY, OutputFormat.NARRATIVE
+    )
+    assert {k: body[k] for k in chosen} == chosen and body["prompt_version"] == "v2"
+
+
+def test_openapi_lists_the_prompt_parameters_as_required_enums(api_client):
+    schemas = api_client.get("/openapi.json").json()["components"]["schemas"]
+    request = schemas["EstimationRequest"]
+    assert {"description", "project_type", "detail_level", "output_format"} <= set(
+        request["required"]
+    )
+    assert "transcription" not in request["properties"]
+    assert schemas["ProjectType"]["enum"] == [
+        "mobile_app",
+        "web_saas",
+        "internal_tool",
+        "data_pipeline",
+        "website",
+        "ecommerce",
+    ]
+    assert schemas["DetailLevel"]["enum"] == ["summary", "medium", "detailed"]
+    assert schemas["OutputFormat"]["enum"] == ["phases_table", "line_items", "narrative"]

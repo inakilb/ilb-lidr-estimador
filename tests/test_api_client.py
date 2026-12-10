@@ -109,7 +109,7 @@ def test_tokens_then_result():
     [request] = seen
     assert request.url.path == "/api/v1/estimate/stream"
     assert json.loads(request.content) == {
-        "transcription": "texto",
+        "description": "texto",
         "model": "m",
         "evaluate": False,
     }
@@ -217,6 +217,22 @@ def test_config_and_context_from_the_app(app_client):
     assert config["provider"] == "anthropic" and config["providers"][0]["name"] == "anthropic"
     context = app_client.context()
     assert context["system_prompts"]["with_examples"] == build_system_prompt(True)
+
+
+def test_context_sends_the_prompt_parameters():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"system_prompts": {}, "examples": []})
+
+    client = client_for(handler)
+    client.context(
+        {"project_type": "ecommerce", "detail_level": None, "output_format": "narrative"}
+    )
+    client.context()
+    assert dict(seen[0].url.params) == {"project_type": "ecommerce", "output_format": "narrative"}
+    assert dict(seen[1].url.params) == {}
 
 
 def test_misconfigured_app_is_an_api_error(monkeypatch):

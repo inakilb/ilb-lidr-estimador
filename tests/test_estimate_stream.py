@@ -22,6 +22,7 @@ from helpers import (
     FAKE_ANTHROPIC_KEY,
     FAKE_OPENAI_KEY,
     FAKE_REDIS_URL,
+    PARAMS,
     FakeAnthropicStream,
     FakeOpenAIStream,
     anthropic_response,
@@ -77,7 +78,7 @@ def both_keys(**overrides):
 
 def test_streams_tokens_then_done(client_with, fake_anthropic):
     fake_anthropic(FakeAnthropicStream(DELTAS))
-    response, found = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+    response, found = stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
     assert [event for event, _ in found] == ["token", "token", "token", "done"]
@@ -86,7 +87,7 @@ def test_streams_tokens_then_done(client_with, fake_anthropic):
 
 def test_done_carries_the_full_response(client_with, fake_anthropic):
     fake_anthropic(FakeAnthropicStream(DELTAS))
-    _, found = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+    _, found = stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     event, data = found[-1]
     done = EstimationResponse.model_validate(data)
     assert event == "done"
@@ -99,7 +100,7 @@ def test_done_carries_the_full_response(client_with, fake_anthropic):
 
 def test_done_carries_the_stream_timings(client_with, fake_anthropic):
     fake_anthropic(FakeAnthropicStream(DELTAS))
-    _, found = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+    _, found = stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     done = found[-1][1]
     assert done["llm_duration_ms"] >= 0 and done["first_token_ms"] >= 0
 
@@ -107,7 +108,7 @@ def test_done_carries_the_stream_timings(client_with, fake_anthropic):
 def test_each_token_is_one_json_line(client_with, fake_anthropic):
     fake_anthropic(FakeAnthropicStream(DELTAS))
     client = client_with(make_settings())
-    with client.stream("POST", URL, json={"transcription": TRANSCRIPTION}) as response:
+    with client.stream("POST", URL, json={**PARAMS, "description": TRANSCRIPTION}) as response:
         lines = list(response.iter_lines())
     data_lines = [line for line in lines if line.startswith("data:")]
     assert len(data_lines) == len(DELTAS) + 1  # newlines in a delta never split its event
@@ -116,7 +117,8 @@ def test_each_token_is_one_json_line(client_with, fake_anthropic):
 def test_options_passed_through(client_with, fake_openai):
     openai_client = fake_openai(FakeOpenAIStream(openai_chunks(DELTAS)))
     body = {
-        "transcription": TRANSCRIPTION,
+        **PARAMS,
+        "description": TRANSCRIPTION,
         "use_examples": False,
         "evaluate": False,
         "provider": "openai",
@@ -134,8 +136,8 @@ def test_cache_hit_is_streamed(client_with, fake_anthropic, monkeypatch):
     install_fake_redis(monkeypatch)
     anthropic_client = fake_anthropic(FakeAnthropicStream(DELTAS))
     client = client_with(make_settings(redis_url=FAKE_REDIS_URL))
-    _, first = stream(client, {"transcription": TRANSCRIPTION})
-    _, second = stream(client, {"transcription": TRANSCRIPTION})
+    _, first = stream(client, {**PARAMS, "description": TRANSCRIPTION})
+    _, second = stream(client, {**PARAMS, "description": TRANSCRIPTION})
     assert len(anthropic_client.calls) == 1
     assert first[-1][1]["cache"]["status"] == "miss"
     assert tokens(second) == "".join(DELTAS)
@@ -148,7 +150,7 @@ def test_cache_hit_is_streamed(client_with, fake_anthropic, monkeypatch):
 
 @pytest.mark.parametrize(
     "body",
-    [{}, {"transcription": "   corta   "}],
+    [{}, {**PARAMS, "description": "   corta   "}],
     ids=["empty-body", "short-transcription"],
 )
 def test_validation_matches_the_non_streaming_route(client_with, fake_llm, body):
@@ -162,7 +164,7 @@ def test_validation_matches_the_non_streaming_route(client_with, fake_llm, body)
 
 def test_unsupported_model_is_an_http_error(client_with, fake_llm):
     client = client_with(make_settings())
-    body = {"transcription": TRANSCRIPTION, "model": "gpt-6-luna"}
+    body = {**PARAMS, "description": TRANSCRIPTION, "model": "gpt-6-luna"}
     response, found = stream(client, body)
     assert response.status_code == 422 and found is None
     assert response.json() == client.post("/api/v1/estimate", json=body).json()
@@ -171,7 +173,7 @@ def test_unsupported_model_is_an_http_error(client_with, fake_llm):
 
 def test_unconfigured_provider_is_an_http_error(client_with, fake_llm):
     response, _ = stream(
-        client_with(make_settings()), {"transcription": TRANSCRIPTION, "provider": "openai"}
+        client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION, "provider": "openai"}
     )
     assert response.status_code == 422
     assert "OPENAI_API_KEY" in response.json()["detail"]
@@ -180,7 +182,7 @@ def test_unconfigured_provider_is_an_http_error(client_with, fake_llm):
 
 def test_retryable_failure_before_any_text_is_a_503(client_with, fake_anthropic):
     fake_anthropic(status_error(litellm.RateLimitError, 429))
-    response, found = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+    response, found = stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     assert response.status_code == 503 and found is None
     assert response.headers["Retry-After"] == "30"
     assert response.json()["detail"]
@@ -188,7 +190,7 @@ def test_retryable_failure_before_any_text_is_a_503(client_with, fake_anthropic)
 
 def test_incomplete_estimation_without_text_is_a_502(client_with, fake_anthropic):
     fake_anthropic(FakeAnthropicStream([], anthropic_response("")))
-    response, _ = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+    response, _ = stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     assert response.status_code == 502
 
 
@@ -196,7 +198,7 @@ def test_fallback_before_any_text(client_with, fake_anthropic, fake_openai):
     fake_anthropic(status_error(litellm.InternalServerError, 500))
     fake_openai(FakeOpenAIStream(openai_chunks(DELTAS)))
     settings = both_keys(llm_providers=["anthropic", "openai"])
-    response, found = stream(client_with(settings), {"transcription": TRANSCRIPTION})
+    response, found = stream(client_with(settings), {**PARAMS, "description": TRANSCRIPTION})
     assert response.status_code == 200
     assert tokens(found) == "".join(DELTAS)
     done = found[-1][1]
@@ -211,7 +213,7 @@ def test_fallback_before_any_text(client_with, fake_anthropic, fake_openai):
 def test_failure_partway_is_an_error_event(client_with, fake_anthropic):
     error = status_error(litellm.InternalServerError, 500)
     fake_anthropic(FakeAnthropicStream(DELTAS, error=error, error_after=2))
-    response, found = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+    response, found = stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     assert response.status_code == 200
     assert [event for event, _ in found] == ["token", "token", "error"]
     data = found[-1][1]
@@ -223,7 +225,7 @@ def test_failure_partway_is_an_error_event(client_with, fake_anthropic):
 def test_truncated_estimation_is_an_incomplete_error_event(client_with, fake_anthropic):
     truncated = anthropic_response("".join(DELTAS), stop_reason="max_tokens")
     fake_anthropic(FakeAnthropicStream(DELTAS, truncated))
-    _, found = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+    _, found = stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     assert [event for event, _ in found] == ["token", "token", "token", "error"]
     assert found[-1][1] == {
         "status_code": 502,
@@ -242,7 +244,7 @@ def test_unexpected_failure_is_a_generic_error_event(
     monkeypatch.setattr(est.EstimationResponse, "from_result", classmethod(boom))
     fake_anthropic(FakeAnthropicStream(DELTAS))
     with caplog.at_level(logging.INFO, logger="app"):
-        _, found = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+        _, found = stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     assert found[-1] == (
         "error",
         {
@@ -262,7 +264,7 @@ def test_unexpected_failure_is_a_generic_error_event(
 
 def test_nothing_after_the_terminal_event(client_with, fake_anthropic):
     fake_anthropic(FakeAnthropicStream(DELTAS))
-    _, found = stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+    _, found = stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     assert [event for event, _ in found].count("done") == 1
     assert found[-1][0] == "done"
 
@@ -274,7 +276,7 @@ def test_error_event_logged_as_streamed(client_with, fake_anthropic, caplog):
     error = status_error(litellm.InternalServerError, 500)
     fake_anthropic(FakeAnthropicStream(DELTAS, error=error, error_after=1))
     with caplog.at_level(logging.INFO, logger="app"):
-        stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+        stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     [failed] = events(caplog, "estimation_failed")
     assert failed["streamed"] is True and failed["status_code"] == 503
 
@@ -282,7 +284,7 @@ def test_error_event_logged_as_streamed(client_with, fake_anthropic, caplog):
 def test_http_error_logged_as_not_streamed(client_with, fake_anthropic, caplog):
     fake_anthropic(status_error(litellm.RateLimitError, 429))
     with caplog.at_level(logging.INFO, logger="app"):
-        stream(client_with(make_settings()), {"transcription": TRANSCRIPTION})
+        stream(client_with(make_settings()), {**PARAMS, "description": TRANSCRIPTION})
     [failed] = events(caplog, "estimation_failed")
     assert failed["streamed"] is False and failed["status_code"] == 503
 
@@ -292,7 +294,7 @@ def test_request_id_on_the_stream_events(client_with, fake_anthropic, caplog):
     with caplog.at_level(logging.INFO, logger="app"):
         response, _ = stream(
             client_with(make_settings()),
-            {"transcription": TRANSCRIPTION},
+            {**PARAMS, "description": TRANSCRIPTION},
             headers={"X-Request-ID": "abc-123"},
         )
     assert response.headers["X-Request-ID"] == "abc-123"
@@ -368,7 +370,7 @@ def test_client_disconnect_closes_the_provider_stream(
     with caplog.at_level(logging.INFO, logger="app"):
         received = 0
         with httpx.stream(
-            "POST", f"{live_server}{URL}", json={"transcription": TRANSCRIPTION}, timeout=10
+            "POST", f"{live_server}{URL}", json={**PARAMS, "description": TRANSCRIPTION}, timeout=10
         ) as response:
             assert response.status_code == 200
             for line in response.iter_lines():
@@ -381,3 +383,21 @@ def test_client_disconnect_closes_the_provider_stream(
 
     assert events(caplog, "cache_stored") == []
     assert events(caplog, "estimation_generated") == []
+
+
+def test_done_echoes_the_prompt_parameters(client_with, fake_anthropic):
+    fake_anthropic(FakeAnthropicStream(DELTAS))
+    chosen = {"project_type": "website", "detail_level": "medium", "output_format": "phases_table"}
+    _, found = stream(client_with(make_settings()), {"description": TRANSCRIPTION, **chosen})
+    done = found[-1][1]
+    assert {k: done[k] for k in chosen} == chosen and done["prompt_version"] == "v2"
+
+
+def test_stream_requires_the_prompt_parameters(client_with, fake_llm):
+    response, _ = stream(client_with(make_settings()), {"description": TRANSCRIPTION})
+    assert response.status_code == 422
+    assert sorted(e["loc"][-1] for e in response.json()["detail"]) == [
+        "detail_level",
+        "output_format",
+        "project_type",
+    ]

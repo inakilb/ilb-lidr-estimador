@@ -63,7 +63,7 @@ The prompts SHALL live in the `app/prompts/` package, separate from the code tha
 - `render_estimation_prompt(request, version=DEFAULT_PROMPT_VERSION) -> tuple[str, str]`, which takes an `EstimationRequest` and returns `(system, user)` built from its `description`, `use_examples` and three prompt parameters, ready to be sent as separate system and user messages;
 - `load_examples(version=DEFAULT_PROMPT_VERSION) -> list[EstimationExample]` (see "Examples kept in the template").
 
-Every template SHALL receive the same context: `use_examples`, the three parameter values and `description`; the description SHALL also be passed as `transcription`, the name `v1`'s templates use. Rendering SHALL be deterministic: the same arguments give the same text.
+The system templates SHALL receive `use_examples` and the three parameter values; the user templates SHALL receive the three parameter values and `description`, also passed as `transcription`, the name `v1`'s templates use. Rendering SHALL be deterministic: the same arguments give the same text.
 
 #### Scenario: System and user pair
 

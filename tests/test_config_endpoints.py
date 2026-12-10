@@ -9,6 +9,13 @@ from pydantic import SecretStr
 from app.main import app
 from app.prompts.loader import load_examples
 from app.routers.estimations import settings_dependency
+from app.schemas.parameters import (
+    DEFAULT_PROMPT_PARAMETERS,
+    DetailLevel,
+    OutputFormat,
+    ProjectType,
+    PromptParameters,
+)
 from app.services.llm_service import build_system_prompt
 from helpers import (
     FAKE_ANTHROPIC_KEY,
@@ -174,3 +181,61 @@ def test_models_follow_the_list(get):
     openai = body["providers"][1]
     assert openai["default_model"] == "gpt-6.2-sol"
     assert openai["models"] == ["gpt-6.2-sol", "gpt-4o-mini"]
+
+
+# --------------------------------------------------------------------------- prompt parameters
+
+
+def test_config_lists_the_prompt_parameters(get):
+    body = get("/config", make_settings()).json()
+    assert body["prompt_version"] == "v2"
+    assert body["parameters"] == {
+        "project_type": {
+            "values": [
+                "mobile_app",
+                "web_saas",
+                "internal_tool",
+                "data_pipeline",
+                "website",
+                "ecommerce",
+            ],
+            "default": "web_saas",
+        },
+        "detail_level": {"values": ["summary", "medium", "detailed"], "default": "detailed"},
+        "output_format": {
+            "values": ["phases_table", "line_items", "narrative"],
+            "default": "phases_table",
+        },
+    }
+
+
+def test_context_defaults_to_the_default_parameters(get):
+    body = get("/context", make_settings()).json()
+    assert (body["prompt_version"], body["project_type"], body["detail_level"]) == (
+        "v2",
+        "web_saas",
+        "detailed",
+    )
+    assert body["output_format"] == "phases_table"
+    assert body["system_prompts"]["with_examples"] == build_system_prompt(
+        True, DEFAULT_PROMPT_PARAMETERS
+    )
+
+
+def test_context_for_chosen_parameters(get):
+    query = "project_type=ecommerce&detail_level=summary&output_format=narrative"
+    body = get(f"/context?{query}", make_settings()).json()
+    chosen = PromptParameters(ProjectType.ECOMMERCE, DetailLevel.SUMMARY, OutputFormat.NARRATIVE)
+    assert body["system_prompts"] == {
+        "with_examples": build_system_prompt(True, chosen),
+        "without_examples": build_system_prompt(False, chosen),
+    }
+    assert (body["project_type"], body["detail_level"], body["output_format"]) == (
+        "ecommerce",
+        "summary",
+        "narrative",
+    )
+
+
+def test_context_rejects_an_unknown_parameter_value(get):
+    assert get("/context?output_format=pdf", make_settings()).status_code == 422

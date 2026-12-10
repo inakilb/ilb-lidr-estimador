@@ -2,7 +2,7 @@
 
 `GET /config` lists what a request to the estimation routes may choose (providers with an API
 key, their models and fallback lists, whether a response cache is configured); `GET /context`
-returns the CAG context (both system prompts and the examples). The app includes this router
+returns the CAG context (both system prompts for some prompt parameters, and the examples). The app includes this router
 with the `/api/v1` prefix. Neither route calls the LLM or Redis, and neither returns an API
 key, a key variable name or a Redis connection detail.
 """
@@ -10,15 +10,24 @@ key, a key variable name or a Redis connection detail.
 from fastapi import APIRouter, Depends
 
 from app.config import Settings
-from app.prompts.loader import load_examples
+from app.prompts.loader import DEFAULT_PROMPT_VERSION, load_examples
 from app.routers.estimations import settings_dependency
 from app.schemas.config import (
     ConfigResponse,
     ContextResponse,
     ExampleEntry,
     FallbackTarget,
+    ParameterOptions,
+    PromptParameterOptions,
     ProviderOptions,
     SystemPrompts,
+)
+from app.schemas.parameters import (
+    DEFAULT_PROMPT_PARAMETERS,
+    DetailLevel,
+    OutputFormat,
+    ProjectType,
+    PromptParameters,
 )
 from app.services.llm_service import (
     available_providers,
@@ -31,14 +40,20 @@ from app.services.llm_service import (
 router = APIRouter(tags=["config"])
 
 
+def _options(enum: type[ProjectType | DetailLevel | OutputFormat], default) -> ParameterOptions:
+    return ParameterOptions(values=[member.value for member in enum], default=default.value)
+
+
 @router.get(
     "/config",
     response_model=ConfigResponse,
     summary="Providers, models and options a request may choose",
     description=(
         "The configured provider and model, the providers a request may use (each with its "
-        "default model, its catalog models and its fallback list) and whether a response cache "
-        "is configured. No secrets; no LLM or Redis call."
+        "default model, its catalog models and its fallback list), whether a response cache "
+        "is configured, the default prompt version, and the values of the three required "
+        "prompt parameters with the default a form should preselect. No secrets; no LLM or "
+        "Redis call."
     ),
 )
 def get_config(settings: Settings = Depends(settings_dependency)) -> ConfigResponse:
@@ -59,6 +74,12 @@ def get_config(settings: Settings = Depends(settings_dependency)) -> ConfigRespo
         model=default_model(settings, settings.llm_provider),
         providers=providers,
         cache_enabled=bool(settings.redis_url),
+        prompt_version=DEFAULT_PROMPT_VERSION,
+        parameters=PromptParameterOptions(
+            project_type=_options(ProjectType, DEFAULT_PROMPT_PARAMETERS.project_type),
+            detail_level=_options(DetailLevel, DEFAULT_PROMPT_PARAMETERS.detail_level),
+            output_format=_options(OutputFormat, DEFAULT_PROMPT_PARAMETERS.output_format),
+        ),
     )
 
 
@@ -67,17 +88,28 @@ def get_config(settings: Settings = Depends(settings_dependency)) -> ConfigRespo
     response_model=ContextResponse,
     summary="The CAG context: system prompts and example estimations",
     description=(
-        "Both system prompt variants (with and without the examples), exactly as the LLM "
-        "receives them, and the static example estimations they inject."
+        "Both system prompt variants (with and without the examples) for the given prompt "
+        "parameters, exactly as the LLM receives them, and the static example estimations they "
+        "inject. Parameters left out take the defaults GET /api/v1/config suggests."
     ),
 )
-def get_context(settings: Settings = Depends(settings_dependency)) -> ContextResponse:
+def get_context(
+    project_type: ProjectType = DEFAULT_PROMPT_PARAMETERS.project_type,
+    detail_level: DetailLevel = DEFAULT_PROMPT_PARAMETERS.detail_level,
+    output_format: OutputFormat = DEFAULT_PROMPT_PARAMETERS.output_format,
+    settings: Settings = Depends(settings_dependency),
+) -> ContextResponse:
     # The settings are not used, but an invalid configuration still answers 500 here as on
     # every other API route.
+    parameters = PromptParameters(project_type, detail_level, output_format)
     return ContextResponse(
+        prompt_version=DEFAULT_PROMPT_VERSION,
+        project_type=project_type,
+        detail_level=detail_level,
+        output_format=output_format,
         system_prompts=SystemPrompts(
-            with_examples=build_system_prompt(True),
-            without_examples=build_system_prompt(False),
+            with_examples=build_system_prompt(True, parameters),
+            without_examples=build_system_prompt(False, parameters),
         ),
         examples=[
             ExampleEntry(meeting_summary=e.meeting_summary, estimation=e.estimation)

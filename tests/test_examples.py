@@ -70,7 +70,10 @@ def test_examples_only_in_the_template():
         for p in (REPO_ROOT / "app").rglob("*")
         if p.is_file() and p.suffix in {".py", ".j2"} and sample in p.read_text()
     ]
-    assert holders == ["app/prompts/estimation/v1/examples.j2"]
+    assert sorted(holders) == [
+        "app/prompts/estimation/v1/examples.j2",
+        "app/prompts/estimation/v2/examples.j2",
+    ]
 
 
 def test_coverage_redsys_in_both_woocommerce_examples():

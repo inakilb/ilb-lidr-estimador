@@ -31,6 +31,7 @@ import api_client
 from api_client import ApiError, ApiUnavailable, ChatSettings, EstimatorClient
 from app.logging_config import configure_logging, get_logger
 from app.report import (
+    PARAMETER_LABELS,
     ReportEntry,
     cache_label,
     cached_at_local,
@@ -40,8 +41,9 @@ from app.report import (
     estimation_filename,
     estimation_report,
     fallback_note,
+    parameter_label,
 )
-from app.schemas.limits import MAX_TRANSCRIPTION_CHARS, MIN_TRANSCRIPTION_CHARS
+from app.schemas.limits import MAX_DESCRIPTION_CHARS, MIN_DESCRIPTION_CHARS
 
 log = get_logger("app.streamlit_app")
 
@@ -76,11 +78,18 @@ Message = dict[str, Any]
 # A conversation turn: {"transcription": str, "reply": Message | None}. `reply` stays None
 # while the turn is being answered, and is set by the run that answers it, whenever it ends.
 Turn = dict[str, Any]
-# The request options chosen in the sidebar: {"provider": str | None, "model": str | None,
-# "use_examples": bool, "evaluate": bool, "use_cache": bool}; provider and model are None when
-# the API's configuration could not be loaded (the API then uses its defaults).
+# The request options chosen in the sidebar: the prompt parameters {"project_type": str,
+# "detail_level": str, "output_format": str} and {"provider": str | None, "model": str | None,
+# "use_examples": bool, "evaluate": bool, "use_cache": bool}. Provider, model and the parameters
+# are None when the API's configuration could not be loaded: the API then uses its defaults for
+# provider and model, and the parameters fall back to DEFAULT_OPTIONS (the defaults /config
+# suggests), since the API requires them.
 Options = dict[str, Any]
+PARAMETER_NAMES = ("project_type", "detail_level", "output_format")
 DEFAULT_OPTIONS: Options = {
+    "project_type": "web_saas",
+    "detail_level": "detailed",
+    "output_format": "phases_table",
     "provider": None,
     "model": None,
     "use_examples": True,
@@ -112,7 +121,12 @@ def metrics_from_response(done: dict[str, Any], created_at: datetime) -> dict[st
         "llm_duration_ms": done.get("llm_duration_ms"),
         "first_token_ms": done.get("first_token_ms"),
         "use_examples": done.get("use_examples", True),
-        # The API returns a validation exactly when the request asked for one.
+        "prompt_version": done.get("prompt_version"),
+        "project_type": done.get("project_type"),
+        "detail_level": done.get("detail_level"),
+        "output_format": done.get("output_format"),
+        # Whether the estimation was evaluated: the API returns a validation when the request
+        # asked for one and the format is the one the evaluation checks.
         "evaluate": validation is not None,
         "created_at": created_at.isoformat(timespec="seconds"),
         "score": validation["score"] if validation else None,
@@ -162,21 +176,22 @@ def latest_metrics(turns: list[Turn]) -> tuple[dict[str, Any] | None, bool]:
 
 
 def transcription_problem(error: ApiError, text: str) -> str | None:
-    """The Spanish warning for the API's 422 on the transcription's length, or None when the
-    error is about something else. The API validates; the lengths only word the message."""
+    """The Spanish warning for the API's 422 on the length of the text (sent as `description`),
+    or None when the error is about something else. The API validates; the lengths only word
+    the message."""
     if error.status_code != 422 or not isinstance(error.detail, list):
         return None
     for item in error.detail:
-        if list(item.get("loc", []))[-1:] != ["transcription"]:
+        if list(item.get("loc", []))[-1:] != ["description"]:
             continue
         if item.get("type") == "string_too_long":
             return (
                 f"La transcripción es demasiado larga: el máximo son "
-                f"{es_number(MAX_TRANSCRIPTION_CHARS)} caracteres y tiene "
+                f"{es_number(MAX_DESCRIPTION_CHARS)} caracteres y tiene "
                 f"{es_number(len(text))}."
             )
         return (
-            f"La transcripción debe tener al menos {MIN_TRANSCRIPTION_CHARS} caracteres "
+            f"La transcripción debe tener al menos {MIN_DESCRIPTION_CHARS} caracteres "
             f"(sin contar los espacios del principio y del final); tiene {len(text.strip())}. "
             "Pega la transcripción completa de la reunión."
         )
@@ -233,12 +248,14 @@ def _load_settings() -> ChatSettings | None:
     return settings
 
 
-def _fetch(client: EstimatorClient | None, what: str) -> tuple[dict[str, Any] | None, str | None]:
-    """`client.config()` or `client.context()`, and the problem to show when it fails."""
+def _fetch(
+    client: EstimatorClient | None, what: str, **kwargs: Any
+) -> tuple[dict[str, Any] | None, str | None]:
+    """`client.config()` or `client.context(...)`, and the problem to show when it fails."""
     if client is None:
         return None, INVALID_BASE_URL
     try:
-        return getattr(client, what)(), None
+        return getattr(client, what)(**kwargs), None
     except (ApiError, ApiUnavailable) as e:
         return None, api_problem(e)
 
@@ -263,6 +280,8 @@ def stream_reply(
         return _assistant("error", INVALID_BASE_URL)
 
     options = {**DEFAULT_OPTIONS, **(options or {})}
+    for name in PARAMETER_NAMES:  # unknown when /config failed: the suggested defaults
+        options[name] = options[name] or DEFAULT_OPTIONS[name]
     created_at = created_at or datetime.now().astimezone()
     stream = client.stream_estimation(text, options)
     shown: list[str] = []
@@ -418,9 +437,22 @@ def render_metrics(box: Any, turns: list[Turn]) -> None:
             st.caption("Evaluación: sin evaluar")
 
 
+def _parameter_selector(name: str, options: dict[str, Any]) -> str:
+    """One prompt parameter's selector, its default selected (and restored when the value kept
+    in the session is no longer offered)."""
+    label, _ = PARAMETER_LABELS[name]
+    key = f"opt_{name}"
+    if st.session_state.get(key) not in options["values"]:
+        st.session_state[key] = options["default"]
+    return st.selectbox(
+        label, options["values"], key=key, format_func=lambda v: parameter_label(name, v)
+    )
+
+
 def render_options(config: dict[str, Any] | None, problem: str | None) -> Options:
-    """The "Opciones" sidebar section: provider, model, examples, evaluation and cache for the
-    next message, from the API's `GET /api/v1/config`.
+    """The "Opciones" sidebar section: the prompt parameters (project type, detail level, output
+    format), provider, model, examples, evaluation and cache for the next message, from the
+    API's `GET /api/v1/config`.
 
     The widgets are keyed, so their values live in `st.session_state` across reruns. Changing
     one reruns the script, which (like a new message) interrupts an estimation in progress.
@@ -429,9 +461,14 @@ def render_options(config: dict[str, Any] | None, problem: str | None) -> Option
     st.session_state.setdefault("opt_evaluate", True)
     st.session_state.setdefault("opt_use_cache", True)
     provider = model = None
+    parameters: dict[str, str | None] = dict.fromkeys(PARAMETER_NAMES)
     cache_enabled = False
     with st.sidebar:
         st.subheader("Opciones")
+        if config is not None:
+            for name in PARAMETER_NAMES:
+                parameters[name] = _parameter_selector(name, config["parameters"][name])
+            st.caption(f"Prompt `{config['prompt_version']}`: se construye con estos parámetros.")
         if config is not None and not config["providers"]:
             st.warning(NO_PROVIDERS)
         elif config is None:
@@ -494,6 +531,7 @@ def render_options(config: dict[str, Any] | None, problem: str | None) -> Option
             st.caption("Caché desactivada: define `REDIS_URL` en el `.env` de la API.")
         st.caption("Se aplican al siguiente mensaje. Cámbialas antes de enviar, no durante.")
     return {
+        **parameters,
         "provider": provider,
         "model": model,
         "use_examples": use_examples,
@@ -508,8 +546,9 @@ def _example_title(summary: str, limit: int = 60) -> str:
 
 
 def render_context(context: dict[str, Any] | None, use_examples: bool = True) -> None:
-    """The static sidebar sections, from the API's `GET /api/v1/context`: the system prompt the
-    next message will send (it follows the examples option) and the CAG examples."""
+    """The static sidebar sections, from the API's `GET /api/v1/context` (asked for the selected
+    prompt parameters): the system prompt the next message will send (it also follows the
+    examples option) and the CAG examples."""
     with st.sidebar:
         st.subheader("System prompt")
         if context is None:
@@ -615,7 +654,9 @@ def main() -> None:
         config, problem = _fetch(client, "config")
         options = render_options(config, problem)
         session_box = st.sidebar.container()
-        context, _ = _fetch(client, "context")
+        context, _ = _fetch(
+            client, "context", parameters={name: options[name] for name in PARAMETER_NAMES}
+        )
         render_context(context, options["use_examples"])
         _chat(client, options)
         render_metrics(metrics_box, st.session_state.turns)

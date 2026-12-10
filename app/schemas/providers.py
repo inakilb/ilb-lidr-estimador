@@ -1,7 +1,7 @@
 """Data about calling an LLM provider: its registration and the metadata of one call.
 
 `ProviderInfo` is the value type of `app.services.llm_service.PROVIDERS`; `CallInfo` is what the
-service logs about each provider call (never the prompt, the transcription or the answer).
+service logs about each provider call (never the prompt, the description or the answer).
 """
 
 from dataclasses import dataclass
@@ -24,7 +24,7 @@ class CallInfo:
     model_snapshot: str | None
     provider_request_id: str | None
     stop_reason: str | None
-    transcription_chars: int
+    description_chars: int
     llm_duration_ms: float
     streamed: bool = False
     first_token_ms: float | None = None
