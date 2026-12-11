@@ -24,11 +24,12 @@ The application SHALL log at least these events:
 | `app_started` | INFO | `version`, `environment`, `provider`, `model`, `log_level` |
 | `app_stopped` | INFO | none |
 | `invalid_configuration` | ERROR | `problems` (variable names and reasons, no values) |
-| `estimation_generated` | INFO | `provider`, `model`, `model_snapshot`, `provider_request_id`, `stop_reason`, `use_examples`, `prompt_version`, `project_type`, `detail_level`, `output_format`, `streamed`, `description_chars`, `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `cost_usd`, `llm_duration_ms`, `first_token_ms` (null when not streamed) |
+| `estimation_generated` | INFO | `provider`, `model`, `model_snapshot`, `provider_request_id`, `stop_reason`, `use_examples`, `prompt_version`, `system_prompt_sha256` (first 16 hex characters), `example_count`, `project_type`, `detail_level`, `output_format`, `streamed`, `description_chars`, `input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `cost_usd`, `llm_duration_ms`, `first_token_ms` (null when not streamed) |
 | `estimation_evaluated` | INFO | `is_estimation`, `score`, `failed` |
+| `prompt_rendered` | DEBUG | `version`, `template`, `sha256` (first 16 hex characters), `chars`, `example_count` (system templates); never the text (see `prompt-templates`) |
 | `estimation_evaluation_skipped` | INFO | `output_format`, `detail_level` (the evaluation does not apply to them, see `estimation-evaluation`) |
 | `estimation_incomplete` | WARNING | the same fields as `estimation_generated`, plus `reason` (`truncated`, `refused` or `empty`) |
-| `estimation_cancelled` | WARNING | `provider`, `model`, `model_snapshot`, `provider_request_id`, `use_examples`, `prompt_version`, `project_type`, `detail_level`, `output_format`, `description_chars`, `output_chars` (text received before closing), `first_token_ms` (null if no text arrived), `llm_duration_ms` (until closing), `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens` (null for both providers: usage arrives only at the end of a stream), `cost_usd_known` (null: no token count is known before the end) |
+| `estimation_cancelled` | WARNING | `provider`, `model`, `model_snapshot`, `provider_request_id`, `use_examples`, `prompt_version`, `system_prompt_sha256`, `example_count`, `project_type`, `detail_level`, `output_format`, `description_chars`, `output_chars` (text received before closing), `first_token_ms` (null if no text arrived), `llm_duration_ms` (until closing), `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens` (null for both providers: usage arrives only at the end of a stream), `cost_usd_known` (null: no token count is known before the end) |
 | `llm_request_failed` | WARNING | `provider`, `model`, `error_type` (the service error class), `retryable`, `upstream_status` (when the provider returned one), `retry_after` (when given), `error`, `llm_duration_ms` |
 | `estimation_failed` | WARNING (ERROR for an unexpected exception during a stream, with its traceback) | `status_code`, `error_type`, `streamed` (`false` for an HTTP error, `true` for an `error` event of `POST /api/v1/estimate/stream`), and `error` (the message) only for errors the service did not already log (an unsupported model or provider) |
 
@@ -73,6 +74,11 @@ A provider failure SHALL produce exactly one `llm_request_failed` event (in the 
 
 - **WHEN** an estimation is generated
 - **THEN** its events carry `description_chars` and the prompt parameters, and no `transcription_chars` field or description text
+
+#### Scenario: Estimation traceable to its prompt
+
+- **WHEN** an estimation is generated
+- **THEN** its `estimation_generated` event has `system_prompt_sha256` equal to the first 16 hex characters of the SHA-256 of the system prompt sent, and `example_count` equal to the number of examples it included, also when the prompt came from the service's cache
 
 ### Requirement: Renderer by environment
 
