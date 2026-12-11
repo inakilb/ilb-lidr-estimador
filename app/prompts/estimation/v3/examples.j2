@@ -1,0 +1,1136 @@
+<examples>
+<example index="1" project_type="website">
+<meeting_summary>
+A real estate agency wants a high-conversion landing page to capture leads for luxury property listings. The page should feature a hero section with a video background, a curated property gallery with filtering by price range and location, a lead capture form, and client testimonials. All leads must be pushed in real time to their existing HubSpot CRM via the API. The design must be responsive, mobile-first, and follow their brand guidelines (they will provide a Figma file). They also want basic analytics integration with Google Tag Manager and Meta Pixel for ad campaign tracking.
+</meeting_summary>
+<estimation>
+## Real Estate Landing Page with CRM Integration
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Requirements review and UX analysis | 8 | 500 |
+| UI design adaptation from Figma to code | 16 | 1,000 |
+| Hero section with video background | 8 | 500 |
+| Property gallery with filtering | 16 | 1,000 |
+| Lead capture form with validation | 8 | 500 |
+| HubSpot CRM API integration | 14 | 875 |
+| Testimonials carousel component | 6 | 375 |
+| Google Tag Manager and Meta Pixel setup | 6 | 375 |
+| Responsive design and cross-browser testing | 10 | 625 |
+| Performance optimization (Core Web Vitals) | 8 | 500 |
+| Deployment and DNS configuration | 4 | 250 |
+
+### Totals
+
+- **Subtotal:** 104 h, 6,500 EUR
+- **Contingency (15%):** 16 h, 1,000 EUR
+- **Total:** 120 h, 7,500 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- The Figma file is final and covers desktop and mobile layouts.
+- The client provides the video, property photos, texts and testimonials.
+- The property list is curated by hand (up to 30 listings), not synced from a listings feed.
+- HubSpot API access and the target lead properties are set up by the client.
+
+### Out of Scope
+
+- Integration with a property listings portal or MLS feed.
+- Ad campaign setup and management.
+- Copywriting, photography and video production.
+- Multiple languages.
+
+### Risks
+
+- A heavy background video can hurt Core Web Vitals on mobile.
+- HubSpot rate limits or custom property changes can break the lead sync.
+- Cookie consent rules may delay tracking pixels until the user accepts.
+
+### Recommended Team
+
+- 1 Senior Frontend Developer (1.0 FTE)
+- 1 UI/UX Designer (0.5 FTE)
+
+### Estimated Duration
+
+**3 weeks** with 1.5 FTE (120 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="2" project_type="website">
+<meeting_summary>
+An engineering consultancy based in Bilbao wants to replace its outdated corporate website with a new WordPress site in Spanish, English and Basque. The site needs 12 sections: Home, About Us, Services (overview plus 5 service pages), Industries, Case Studies, Team, Blog, News and Press, Careers (job listings with CV upload), FAQ, Contact (form and map) and Legal pages (legal notice, privacy and cookies). They want a custom design that matches their new brand book, easy editing for the marketing team, good SEO, GDPR-compliant cookie consent and fast loading. The client will provide all texts and images, already translated.
+</meeting_summary>
+<estimation>
+## Multilingual Corporate Website (WordPress, 12 Sections)
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery, sitemap and content architecture | 12 | 750 |
+| UI/UX design: wireframes and Figma mockups (desktop and mobile) | 40 | 2,500 |
+| WordPress setup, staging environment and custom block theme base | 16 | 1,000 |
+| Reusable Gutenberg blocks and patterns | 32 | 2,000 |
+| Page templates for the 12 sections | 36 | 2,250 |
+| Blog, news and case studies (custom post types, archives, filters) | 18 | 1,125 |
+| Careers: job listings and application form with CV upload | 14 | 875 |
+| Contact form and map | 6 | 375 |
+| Multilingual setup with WPML (3 languages) | 16 | 1,000 |
+| Content loading in 3 languages | 24 | 1,500 |
+| On-page SEO (Yoast, schema markup, sitemaps) | 10 | 625 |
+| GDPR: cookie consent, legal pages and form consent | 6 | 375 |
+| Performance optimization and caching | 8 | 500 |
+| Accessibility review (WCAG 2.1 AA basics) | 8 | 500 |
+| Responsive and cross-browser QA | 12 | 750 |
+| Deployment, editor training and handover documentation | 8 | 500 |
+
+### Totals
+
+- **Subtotal:** 266 h, 16,625 EUR
+- **Contingency (15%):** 40 h, 2,500 EUR
+- **Total:** 306 h, 19,125 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- The brand book (logo, colors, typography) is final.
+- The client delivers all texts already translated into the 3 languages, and the images.
+- Up to 2 rounds of design revisions.
+- Hosting is managed WordPress hosting contracted by the client.
+- Existing blog content is not migrated (fewer than 10 posts are recreated manually).
+
+### Out of Scope
+
+- Copywriting, translation and photography.
+- Migration of content from the old website.
+- CRM or marketing automation integration.
+- Hosting, domain and premium plugin licenses (WPML, form plugin), billed separately.
+
+### Risks
+
+- Late delivery of translated content is the most common cause of delay in multilingual sites.
+- Basque translations may change layouts (longer words), requiring design adjustments.
+- Stakeholder feedback from several departments can extend design approval.
+
+### Recommended Team
+
+- 1 WordPress Developer (1.0 FTE)
+- 1 UI/UX Designer (0.5 FTE)
+- 1 QA and Content Specialist (0.5 FTE)
+
+### Estimated Duration
+
+**6 weeks** with 2.0 FTE (306 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="3" project_type="website">
+<meeting_summary>
+A regional industrial association runs its website on Joomla 3, which is no longer supported. The site has about 350 pages, 1,500 news items and 2,000 downloadable PDF documents, in Spanish and Basque. They want to migrate everything to WordPress with a refreshed design, keep their search engine rankings (every old URL must redirect to its new equivalent), improve loading speed, which is very poor today, and make the site easier for their two-person communications team to update.
+</meeting_summary>
+<estimation>
+## Legacy Joomla Site Migration and Redesign to WordPress
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Audit of the legacy site: content inventory, URLs and SEO baseline | 14 | 875 |
+| Information architecture and sitemap redesign | 10 | 625 |
+| UI/UX redesign in Figma (desktop and mobile) | 32 | 2,000 |
+| WordPress setup and custom block theme | 24 | 1,500 |
+| Page templates and reusable blocks | 28 | 1,750 |
+| Migration scripts: pages, news, categories and authors | 24 | 1,500 |
+| Media and PDF document library migration | 12 | 750 |
+| Bilingual content migration (Spanish and Basque, Polylang) | 14 | 875 |
+| Content cleanup and manual fixes after migration | 16 | 1,000 |
+| 301 redirect map and implementation | 12 | 750 |
+| SEO preservation: metadata, sitemaps and Search Console | 8 | 500 |
+| Performance optimization (Core Web Vitals, caching, CDN) | 12 | 750 |
+| Accessibility review | 8 | 500 |
+| QA: content checks, broken link scan and cross-browser tests | 16 | 1,000 |
+| Launch, DNS switch and 2 weeks of post-launch monitoring | 10 | 625 |
+| Editor training and documentation | 6 | 375 |
+
+### Totals
+
+- **Subtotal:** 246 h, 15,375 EUR
+- **Contingency (15%):** 36 h, 2,250 EUR
+- **Total:** 282 h, 17,625 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- Full database and file access to the Joomla site is provided.
+- Content is migrated as is; editorial rewriting is done by the client.
+- Joomla extensions with custom data (forms, directories) are limited to standard articles and categories.
+- Up to 2 rounds of design revisions.
+
+### Out of Scope
+
+- Members area or private content migration.
+- Rewriting or translating content.
+- New features not present in the current site.
+- Hosting, domain and premium plugin licenses.
+
+### Risks
+
+- Old Joomla extensions may store content in non-standard tables, adding migration effort.
+- Broken internal links and embedded HTML in old news items need manual cleanup.
+- A temporary ranking dip is possible after launch even with full redirects.
+
+### Recommended Team
+
+- 1 WordPress Developer (1.0 FTE)
+- 1 UI/UX Designer (0.5 FTE)
+- 1 QA and Content Specialist (0.5 FTE)
+
+### Estimated Duration
+
+**5 weeks** with 2.0 FTE (282 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="4" project_type="ecommerce">
+<meeting_summary>
+A Valencia-based olive oil producer wants to start selling online in Spain and Portugal with a WooCommerce shop of about 150 products (several bottle sizes and gift packs). Payments must go through Redsys with cards and Bizum, since their bank provides it. Shipping is handled by Correos: shipping rates must be calculated at checkout by weight and destination, labels generated and printed in bulk from the admin panel, tracking sent automatically to customers, and returns managed with a prepaid Correos return label. They need correct VAT handling, PDF invoices, customer accounts and a design that conveys a premium product.
+</meeting_summary>
+<estimation>
+## WooCommerce Shop with Correos Shipping and Redsys Payments
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery: catalog, shipping and payment requirements | 10 | 625 |
+| UI design: premium theme adaptation and key templates | 24 | 1,500 |
+| WordPress and WooCommerce setup, theme customization | 20 | 1,250 |
+| Catalog structure: variants, attributes and gift packs | 12 | 750 |
+| Product import (150 products from client CSV) | 8 | 500 |
+| Cart and checkout customization | 12 | 750 |
+| Customer accounts and order history | 6 | 375 |
+| Redsys payment gateway (cards and Bizum): bank test environment and go-live | 14 | 875 |
+| Correos integration: shipping rates at checkout by weight and zone | 16 | 1,000 |
+| Correos label generation and bulk printing from admin | 12 | 750 |
+| Shipment tracking and customer notification emails | 8 | 500 |
+| Returns flow with Correos prepaid return label | 10 | 625 |
+| Tax setup (VAT for Spain and Portugal, Canary Islands exclusion) and PDF invoices | 10 | 625 |
+| Branded transactional emails | 4 | 250 |
+| Legal pages, GDPR and cookie consent | 6 | 375 |
+| SEO and performance optimization | 10 | 625 |
+| End-to-end QA: test orders, payments and shipments | 16 | 1,000 |
+| Deployment and shop management training | 8 | 500 |
+
+### Totals
+
+- **Subtotal:** 206 h, 12,875 EUR
+- **Contingency (15%):** 30 h, 1,875 EUR
+- **Total:** 236 h, 14,750 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- The client has an active Correos business contract with API credentials.
+- The bank provides Redsys test and production credentials (merchant code, terminal, secret key).
+- Product data, photos and descriptions come in a CSV prepared by the client.
+- Shipping only to mainland Spain, the Balearic Islands and Portugal.
+
+### Out of Scope
+
+- Carriers other than Correos.
+- Shipping to the Canary Islands, Ceuta, Melilla or outside Spain and Portugal.
+- ERP or accounting software integration.
+- Product photography and copywriting.
+- Hosting, domain and premium plugin licenses.
+
+### Risks
+
+- Redsys activation depends on the bank's response times, which can delay go-live.
+- Correos API credentials and contract setup can take weeks if not started early.
+- Fragile goods (glass bottles) may need special packaging rules that affect rates.
+
+### Recommended Team
+
+- 1 WooCommerce Developer (1.0 FTE)
+- 1 UI/UX Designer (0.5 FTE)
+
+### Estimated Duration
+
+**6 weeks** with 1.5 FTE (236 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="5" project_type="ecommerce">
+<meeting_summary>
+A fashion retailer with two physical stores in Zaragoza wants to open an online shop with WooCommerce, fully connected to the Lightspeed Retail POS they use in the stores. The POS is the master for products and prices (about 800 SKUs with sizes and colors). Stock must stay in sync both ways: an online sale must reduce store stock and a store sale must update the website within minutes. Online orders must appear in the POS. Customers should be able to buy online and pick up in a chosen store (click & collect), seeing stock per store. Card payments through Redsys (cards and Bizum). Home delivery uses simple flat rates by zone.
+</meeting_summary>
+<estimation>
+## WooCommerce Shop Synced with In-Store POS and Redsys Payments
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery: POS API analysis and data mapping | 16 | 1,000 |
+| UI design: theme adaptation and key templates | 24 | 1,500 |
+| WordPress and WooCommerce setup, theme customization | 20 | 1,250 |
+| Catalog structure: variants by size and color | 10 | 625 |
+| Initial product import from the POS (800 SKUs) and mapping | 14 | 875 |
+| POS to WooCommerce product and price sync | 20 | 1,250 |
+| Two-way stock sync: webhooks and scheduled reconciliation | 32 | 2,000 |
+| Online orders pushed to the POS | 18 | 1,125 |
+| Click & collect: store selection, stock per store, pickup notifications | 20 | 1,250 |
+| Sync conflict handling, retries, logs and admin alerts | 16 | 1,000 |
+| Redsys payment gateway (cards and Bizum): bank test environment and go-live | 14 | 875 |
+| Checkout, flat-rate shipping by zone, taxes and invoices | 12 | 750 |
+| Legal pages, GDPR and cookie consent | 6 | 375 |
+| SEO and performance optimization | 10 | 625 |
+| QA: sync scenarios, test orders in sandbox and in stores | 26 | 1,625 |
+| Deployment, store staff training and documentation | 10 | 625 |
+
+### Totals
+
+- **Subtotal:** 268 h, 16,750 EUR
+- **Contingency (15%):** 40 h, 2,500 EUR
+- **Total:** 308 h, 19,250 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- Lightspeed Retail API access (and a sandbox or test outlet) is available on the client's plan.
+- The POS remains the single source of truth for products, prices and stock.
+- Stock updates within 5 minutes are acceptable; true real time is not required.
+- The bank provides Redsys test and production credentials.
+
+### Out of Scope
+
+- Unified loyalty program or customer accounts shared between POS and web.
+- Carrier API integration (labels, tracking); shipping uses flat rates.
+- Returns of online orders processed in stores.
+- Product photography and copywriting.
+- Hosting, domain, POS subscription and premium plugin licenses.
+
+### Risks
+
+- Overselling when the same item sells in store and online at the same moment; mitigated with stock buffers and reconciliation.
+- POS API rate limits or changes can break the sync and require ongoing maintenance.
+- Inconsistent product data in the POS (missing sizes or barcodes) slows the initial import.
+- Redsys activation depends on the bank's response times.
+
+### Recommended Team
+
+- 1 Senior WooCommerce Developer (lead) (1.0 FTE)
+- 1 UI/UX Designer (0.5 FTE)
+- 1 QA Engineer (0.5 FTE)
+
+### Estimated Duration
+
+**6 weeks** with 2.0 FTE (308 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="6" project_type="ecommerce">
+<meeting_summary>
+A small organic cosmetics brand wants to move its catalogue of about 60 products from a marketplace to its own Shopify store, in Spanish and English. Customers must be able to buy once or subscribe to a monthly refill box, pay by card or Bizum through Stripe, and choose home delivery or a pickup point. The brand needs a loyalty discount for subscribers, product reviews, and a simple blog for skincare routines. Orders must be exported daily to the warehouse partner as a CSV file. The logo and brand guide exist; product photos will be provided by the client.
+</meeting_summary>
+<estimation>
+## Shopify Store for an Organic Cosmetics Brand with Subscriptions
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery: catalogue, subscriptions and logistics | 8 | 500 |
+| Theme selection and brand customization | 20 | 1,250 |
+| Product catalogue setup and import (60 products, 2 languages) | 12 | 750 |
+| Subscription app setup: monthly refill box and subscriber discount | 14 | 875 |
+| Stripe payments with card and Bizum | 8 | 500 |
+| Shipping rates, home delivery and pickup points | 10 | 625 |
+| Product reviews and loyalty discount rules | 8 | 500 |
+| Blog section and first article templates | 6 | 375 |
+| Daily order export to the warehouse (CSV) | 12 | 750 |
+| Legal pages, cookies and GDPR consent | 6 | 375 |
+| Testing: checkout, subscriptions and translations | 12 | 750 |
+| Launch, redirects from the marketplace and handover | 6 | 375 |
+
+### Totals
+
+- **Subtotal:** 122 h, 7,625 EUR
+- **Contingency (15%):** 18 h, 1,125 EUR
+- **Total:** 140 h, 8,750 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- The client provides product texts in both languages and all product photos.
+- A Shopify subscription app with a monthly fee is acceptable to the client.
+- The warehouse partner accepts a daily CSV file over SFTP or email.
+
+### Out of Scope
+
+- Shopify plan and app subscription fees.
+- Product photography and copywriting.
+- Marketplace account closure and stock synchronization with it.
+
+### Risks
+
+- Bizum availability in Stripe may depend on the client's bank account.
+- Subscription rules (pauses, skips, cancellations) may need a more advanced app.
+- The warehouse may later require an API integration instead of CSV files.
+
+### Recommended Team
+
+- 1 E-commerce Developer (Shopify) (1.0 FTE)
+- 1 UI Designer (0.5 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 1.5 FTE (140 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="7" project_type="web_saas">
+<meeting_summary>
+A B2B startup is building a SaaS platform to manage software subscriptions for SMEs. Core features include: user registration and company onboarding, a dashboard showing all active subscriptions with renewal dates and monthly spend, the ability to add/edit/cancel subscriptions, integration with Stripe for payment processing and invoice generation, a notification system (email alerts 30/7/1 days before renewal), and an admin panel to manage customer accounts. They want a REST API with a React frontend. MVP scope: they plan to iterate after launch.
+</meeting_summary>
+<estimation>
+## SaaS Subscription Management Platform (MVP)
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Architecture design and project setup | 12 | 750 |
+| User registration and authentication (JWT) | 16 | 1,000 |
+| Company onboarding flow | 12 | 750 |
+| Subscription CRUD API and data model | 20 | 1,250 |
+| Dashboard: active subscriptions and spend analytics | 24 | 1,500 |
+| Stripe integration: payments and invoices | 28 | 1,750 |
+| Email notification system (renewal reminders) | 16 | 1,000 |
+| Admin panel for customer management | 20 | 1,250 |
+| React frontend: views, forms, and routing | 40 | 2,500 |
+| API documentation (OpenAPI/Swagger) | 6 | 375 |
+| Testing (unit, integration, Stripe sandbox) | 24 | 1,500 |
+| Deployment, CI/CD pipeline, and staging env | 16 | 1,000 |
+| Security audit and hardening | 10 | 625 |
+
+### Totals
+
+- **Subtotal:** 244 h, 15,250 EUR
+- **Contingency (15%):** 36 h, 2,250 EUR
+- **Total:** 280 h, 17,500 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- MVP scope is frozen for this estimate; new features go to a later iteration.
+- Subscriptions are entered manually by users; no automatic discovery from bank or card data.
+- Stripe account and transactional email provider are set up by the client.
+- Single language (English) and a single currency (EUR).
+
+### Out of Scope
+
+- Mobile apps.
+- Automatic import of subscriptions from bank statements or SaaS vendors.
+- Multi-currency, tax calculation by country and accounting integrations.
+- Visual design beyond a standard UI component library.
+
+### Risks
+
+- Stripe edge cases (failed payments, proration, refunds) often take longer than planned.
+- Email deliverability may require domain setup (SPF, DKIM) on the client side.
+- MVP scope creep during development is common in early-stage startups.
+
+### Recommended Team
+
+- 1 Senior Full-Stack Developer (lead) (1.0 FTE)
+- 1 Mid-level Frontend Developer (0.5 FTE)
+- 1 QA Engineer (0.5 FTE)
+
+### Estimated Duration
+
+**5 weeks** with 2.0 FTE (280 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="8" project_type="web_saas">
+<meeting_summary>
+A startup wants an MVP of a multi-tenant booking platform for physiotherapy clinics. Each clinic gets its own space with therapists, treatment types and opening hours; patients book online from a public page per clinic and receive email and SMS reminders. Clinic staff manage the calendar, block slots and see a simple daily agenda. Clinics pay a monthly plan through Stripe, with a 14-day free trial. The founders want a first version in production in about two months to validate it with three pilot clinics.
+</meeting_summary>
+<estimation>
+## Appointment Booking SaaS for Physiotherapy Clinics (MVP)
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Requirements, user flows and data model | 16 | 1,000 |
+| Multi-tenant architecture and clinic onboarding | 20 | 1,250 |
+| Authentication, roles (owner, therapist, receptionist) | 14 | 875 |
+| Therapists, treatments and opening hours management | 18 | 1,125 |
+| Availability engine and slot calculation | 22 | 1,375 |
+| Public booking page per clinic | 18 | 1,125 |
+| Staff calendar, blocked slots and daily agenda | 22 | 1,375 |
+| Email and SMS reminders | 12 | 750 |
+| Stripe subscription billing with free trial | 16 | 1,000 |
+| Admin panel for the startup team | 10 | 625 |
+| Testing (unit, integration, end-to-end) | 18 | 1,125 |
+| Deployment, monitoring and pilot support | 12 | 750 |
+
+### Totals
+
+- **Subtotal:** 198 h, 12,375 EUR
+- **Contingency (15%):** 30 h, 1,875 EUR
+- **Total:** 228 h, 14,250 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- Each clinic has a single location in this first version.
+- SMS reminders use a third-party provider whose per-message cost is paid by the client.
+- Pilot clinics accept a web app; no native mobile app is needed for the MVP.
+
+### Out of Scope
+
+- Clinical records, invoicing to patients and insurance management.
+- Multi-location clinics and resource booking (rooms, equipment).
+- Native mobile apps.
+
+### Risks
+
+- Availability rules (breaks, overlapping treatments) may be more complex than expected.
+- Health data regulations may require extra security measures if clinical notes are added.
+- Pilot feedback may change priorities before the end of the MVP.
+
+### Recommended Team
+
+- 1 Senior Full-Stack Developer (1.0 FTE)
+- 1 Full-Stack Developer (1.0 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 2.0 FTE (228 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="9" project_type="web_saas">
+<meeting_summary>
+A software company wants to launch a time tracking SaaS for small creative and development agencies of up to 30 people. Team members log hours against clients and projects with a timer or manual entries; managers see budget consumption per project and weekly reports. Approved hours must be exported to invoices as PDF and to the main accounting tools via CSV. Agencies sign up on their own, invite their team and pay per seat with Stripe. The interface must be in Spanish and English.
+</meeting_summary>
+<estimation>
+## Time Tracking and Invoicing SaaS for Small Agencies
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Product discovery and technical design | 14 | 875 |
+| Sign-up, workspaces and team invitations | 16 | 1,000 |
+| Clients, projects and budgets | 14 | 875 |
+| Timer and manual time entries | 18 | 1,125 |
+| Approval workflow for managers | 12 | 750 |
+| Budget consumption and weekly reports | 20 | 1,250 |
+| Invoice generation as PDF from approved hours | 16 | 1,000 |
+| CSV export for accounting tools | 8 | 500 |
+| Per-seat billing with Stripe | 14 | 875 |
+| Internationalization (Spanish and English) | 8 | 500 |
+| Testing and quality assurance | 16 | 1,000 |
+| Deployment, onboarding emails and documentation | 10 | 625 |
+
+### Totals
+
+- **Subtotal:** 166 h, 10,375 EUR
+- **Contingency (15%):** 24 h, 1,500 EUR
+- **Total:** 190 h, 11,875 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- Invoices are PDF documents for the agency's records, not legal electronic invoices.
+- Accounting integration is limited to CSV files in documented formats.
+- Each workspace uses a single currency.
+
+### Out of Scope
+
+- Direct API integrations with accounting software.
+- Mobile apps and desktop timer apps.
+- Payroll and expense management.
+
+### Risks
+
+- Electronic invoicing regulations may require a certified invoicing provider later.
+- Per-seat billing changes in the middle of a period need careful proration.
+- Report requirements may grow once real agencies use the product.
+
+### Recommended Team
+
+- 1 Senior Full-Stack Developer (1.0 FTE)
+- 1 Full-Stack Developer (0.5 FTE)
+
+### Estimated Duration
+
+**5 weeks** with 1.5 FTE (190 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="10" project_type="internal_tool">
+<meeting_summary>
+The client needs an inventory management web platform for a mid-size warehouse operation. They want real-time stock tracking, automated reorder alerts when items fall below a configurable threshold, a role-based access system (admin, warehouse manager, viewer), CSV/Excel import and export of inventory data, and a dashboard with key metrics (turnover rate, stock value, low-stock items). They already have a PostgreSQL database running in AWS that we should integrate with. No mobile app is needed: the warehouse team will use tablets with the web interface.
+</meeting_summary>
+<estimation>
+## Inventory Management Web Platform
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Requirements analysis and technical design | 16 | 1,000 |
+| Database schema design and migrations | 12 | 750 |
+| Authentication and role-based access control | 20 | 1,250 |
+| Product and stock CRUD API | 24 | 1,500 |
+| Automated reorder alert engine | 16 | 1,000 |
+| CSV/Excel import and export module | 14 | 875 |
+| Dashboard with key metrics and charts | 20 | 1,250 |
+| Frontend: inventory views and search/filter | 24 | 1,500 |
+| Frontend: admin panel and user management | 12 | 750 |
+| AWS PostgreSQL integration and deployment | 10 | 625 |
+| Testing (unit, integration, E2E) | 20 | 1,250 |
+| Code review, QA, and bug fixing | 12 | 750 |
+
+### Totals
+
+- **Subtotal:** 200 h, 12,500 EUR
+- **Contingency (15%):** 30 h, 1,875 EUR
+- **Total:** 230 h, 14,375 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- The existing AWS PostgreSQL database is accessible and its current schema is documented.
+- Real-time means updates visible within a few seconds (polling or websockets), not hardware integration.
+- The client provides sample CSV/Excel files and the reorder rules per product category.
+- Hosting runs on the client's existing AWS account.
+
+### Out of Scope
+
+- Barcode scanners, RFID or other hardware integration.
+- Native mobile apps.
+- Integration with ERP, accounting or purchasing systems.
+- Ongoing hosting costs and maintenance after launch.
+
+### Risks
+
+- Legacy data quality in the existing database may require cleanup before migration.
+- Reorder rules may grow more complex than a single threshold per item.
+- Tablet browsers in the warehouse may need extra compatibility testing.
+
+### Recommended Team
+
+- 1 Senior Full-Stack Developer (lead) (1.0 FTE)
+- 1 QA Engineer (0.5 FTE)
+
+### Estimated Duration
+
+**6 weeks** with 1.5 FTE (230 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="11" project_type="internal_tool">
+<meeting_summary>
+A company with about 120 employees manages vacations and absences with spreadsheets and email. They want an internal web tool where employees request vacation days, personal days and sick leave, managers approve or reject them, and HR sees balances per employee and a team calendar. Login must use the company's Google Workspace accounts. Public holidays differ between their two offices (Madrid and Bilbao). HR needs a monthly Excel export for payroll.
+</meeting_summary>
+<estimation>
+## Vacation and Absence Management Tool
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Requirements and absence policy review with HR | 10 | 625 |
+| Google Workspace single sign-on | 8 | 500 |
+| Employees, teams and managers (import from CSV) | 10 | 625 |
+| Absence types, balances and yearly accrual rules | 16 | 1,000 |
+| Request and approval workflow with email notifications | 18 | 1,125 |
+| Office calendars with regional public holidays | 8 | 500 |
+| Team calendar view | 14 | 875 |
+| HR dashboard and balance adjustments | 12 | 750 |
+| Monthly Excel export for payroll | 8 | 500 |
+| Testing and user acceptance with HR | 12 | 750 |
+| Deployment on the company's cloud and training | 8 | 500 |
+
+### Totals
+
+- **Subtotal:** 124 h, 7,750 EUR
+- **Contingency (15%):** 18 h, 1,125 EUR
+- **Total:** 142 h, 8,875 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- The employee list and current balances are provided as a CSV file.
+- Each employee has exactly one manager who approves requests.
+- The tool is hosted in the company's existing cloud account.
+
+### Out of Scope
+
+- Payroll calculation and integration with the payroll provider's API.
+- Time clocking and attendance tracking.
+- Mobile apps.
+
+### Risks
+
+- Absence policies may include exceptions that are not documented today.
+- Historical balances in the spreadsheets may contain errors to clean up.
+- Google Workspace configuration depends on the client's IT administrator.
+
+### Recommended Team
+
+- 1 Full-Stack Developer (1.0 FTE)
+- 1 QA Engineer (0.5 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 1.5 FTE (142 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="12" project_type="internal_tool">
+<meeting_summary>
+A building maintenance company with 25 technicians organizes work orders by phone and paper. They want a back office where coordinators create work orders for customers' buildings, assign them to technicians by zone and skill, and follow their status. Technicians use a responsive web view on their phones to see their orders, record the work done, upload photos and collect the customer's signature. At the end of each month, the office needs a report of hours and materials per customer to prepare invoices.
+</meeting_summary>
+<estimation>
+## Field Service Work Order Back Office
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Process mapping with coordinators and technicians | 12 | 750 |
+| Customers, buildings and contracts | 12 | 750 |
+| Technicians, zones and skills | 8 | 500 |
+| Work order creation and assignment | 18 | 1,125 |
+| Coordinator board with status and filters | 16 | 1,000 |
+| Mobile web view for technicians | 20 | 1,250 |
+| Work report, photo upload and customer signature | 18 | 1,125 |
+| Materials catalogue and usage per order | 10 | 625 |
+| Monthly report of hours and materials per customer | 12 | 750 |
+| Roles and permissions | 8 | 500 |
+| Testing in the field with two technicians | 14 | 875 |
+| Deployment and training | 8 | 500 |
+
+### Totals
+
+- **Subtotal:** 156 h, 9,750 EUR
+- **Contingency (15%):** 24 h, 1,500 EUR
+- **Total:** 180 h, 11,250 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- Technicians have smartphones with a data connection on site.
+- Customer and building data can be imported from the current spreadsheet.
+- Invoices are still prepared in the existing accounting software.
+
+### Out of Scope
+
+- Offline mode for areas without coverage.
+- Route optimization and GPS tracking.
+- Invoicing and accounting integration.
+
+### Risks
+
+- Poor mobile coverage in basements may block uploads without an offline mode.
+- Technicians may need time and support to adopt the new process.
+- Signature capture must be accepted as valid proof by the company's customers.
+
+### Recommended Team
+
+- 1 Senior Full-Stack Developer (1.0 FTE)
+- 1 UI/UX Designer (0.5 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 1.5 FTE (180 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="13" project_type="mobile_app">
+<meeting_summary>
+A chain of 12 coffee shops wants a loyalty app for iOS and Android. Customers sign up, show a QR code at the counter to collect points, see their balance and redeem rewards. The marketing team wants to send push notifications for promotions and manage rewards from a web back office. Points are added by baristas scanning the customer's QR code from a tablet at each shop. The app must show the list of shops on a map with opening hours. The brand guide exists.
+</meeting_summary>
+<estimation>
+## Loyalty App for a Coffee Shop Chain (iOS and Android)
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery, user flows and screen list | 12 | 750 |
+| UI design of the app screens | 24 | 1,500 |
+| Cross-platform app setup (React Native) and navigation | 10 | 625 |
+| Sign-up, login and customer profile | 14 | 875 |
+| Customer QR code, points balance and history | 16 | 1,000 |
+| Rewards catalogue and redemption | 14 | 875 |
+| Shop list and map with opening hours | 10 | 625 |
+| Push notifications | 10 | 625 |
+| Barista tablet app for scanning QR codes | 16 | 1,000 |
+| Backend API and database | 24 | 1,500 |
+| Web back office for rewards and promotions | 18 | 1,125 |
+| Testing on devices and store submission | 18 | 1,125 |
+
+### Totals
+
+- **Subtotal:** 186 h, 11,625 EUR
+- **Contingency (15%):** 28 h, 1,750 EUR
+- **Total:** 214 h, 13,375 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- One cross-platform codebase (React Native) is acceptable for both stores.
+- The client provides Apple and Google developer accounts.
+- Shops have a tablet with a camera and an internet connection at the counter.
+
+### Out of Scope
+
+- Mobile ordering and payments in the app.
+- Integration with the shops' POS systems.
+- Store fees and push notification provider costs.
+
+### Risks
+
+- App store review may require changes and delay the launch.
+- Fraud rules for points (duplicate scans) may need extra work.
+- Push notification consent rates may limit the marketing reach.
+
+### Recommended Team
+
+- 1 Mobile Developer (React Native) (1.0 FTE)
+- 1 Backend Developer (0.5 FTE)
+- 1 UI Designer (0.5 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 2.0 FTE (214 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="14" project_type="mobile_app">
+<meeting_summary>
+A fitness club with three centres wants an app for members to book group classes (spinning, yoga, pilates), join waiting lists and cancel up to two hours before the class. Members log in with their membership number, see the weekly timetable per centre and receive reminders. When a place frees up, the first person on the waiting list is booked automatically and notified. Staff manage classes, rooms and capacity from a web panel. Membership data comes from the club's management software, which offers a REST API.
+</meeting_summary>
+<estimation>
+## Gym Class Booking App (iOS and Android)
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery and booking rules | 10 | 625 |
+| UI design of the app screens | 20 | 1,250 |
+| Cross-platform app setup (Flutter) and navigation | 10 | 625 |
+| Login with membership number via the club's API | 12 | 750 |
+| Weekly timetable per centre | 12 | 750 |
+| Booking, cancellation and waiting list | 22 | 1,375 |
+| Reminders and push notifications | 10 | 625 |
+| Backend API and booking engine | 24 | 1,500 |
+| Staff web panel for classes, rooms and capacity | 18 | 1,125 |
+| Integration with the club management software | 14 | 875 |
+| Testing on devices | 14 | 875 |
+| Store submission and launch support | 6 | 375 |
+
+### Totals
+
+- **Subtotal:** 172 h, 10,750 EUR
+- **Contingency (15%):** 26 h, 1,625 EUR
+- **Total:** 198 h, 12,375 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- The club's management software API exposes members and membership status.
+- One cross-platform codebase (Flutter) is acceptable for both stores.
+- Capacity rules are the same in the three centres.
+
+### Out of Scope
+
+- Payments, membership sales and personal training bookings.
+- Wearable integrations and workout tracking.
+- Changes to the club management software.
+
+### Risks
+
+- The club's API may have rate limits or missing fields.
+- Waiting list rules may cause disputes if notifications arrive late.
+- App store review may require changes and delay the launch.
+
+### Recommended Team
+
+- 1 Mobile Developer (Flutter) (1.0 FTE)
+- 1 Backend Developer (1.0 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 2.0 FTE (198 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="15" project_type="mobile_app">
+<meeting_summary>
+A local courier company with 40 drivers wants an Android app for its drivers. Each morning drivers see their list of deliveries in order, open the address in the phone's maps app, and mark each delivery as done or failed with a reason. Proof of delivery requires a photo and the recipient's name or signature. Drivers often lose coverage, so the app must work offline and sync when the connection returns. Dispatchers follow progress on a web dashboard and import the daily delivery list from their current system as a CSV file.
+</meeting_summary>
+<estimation>
+## Delivery Driver App with Proof of Delivery
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery with dispatchers and drivers | 10 | 625 |
+| UI design for the driver app | 16 | 1,000 |
+| Android app setup and navigation | 8 | 500 |
+| Driver login and daily delivery list | 14 | 875 |
+| Delivery status, failure reasons and navigation links | 14 | 875 |
+| Proof of delivery: photo, name and signature | 16 | 1,000 |
+| Offline storage and synchronization | 26 | 1,625 |
+| Backend API and database | 22 | 1,375 |
+| Daily CSV import of deliveries | 10 | 625 |
+| Dispatcher web dashboard | 20 | 1,250 |
+| Field testing with drivers | 16 | 1,000 |
+| Deployment and distribution to company devices | 6 | 375 |
+
+### Totals
+
+- **Subtotal:** 178 h, 11,125 EUR
+- **Contingency (15%):** 26 h, 1,625 EUR
+- **Total:** 204 h, 12,750 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- Drivers use company-managed Android phones; no iOS version is needed.
+- Routes are planned in the current system; the app keeps the imported order.
+- The app is distributed privately, not through the public store.
+
+### Out of Scope
+
+- Route planning and optimization.
+- Customer tracking page and delivery notifications to recipients.
+- Integration with the current system's API (CSV only).
+
+### Risks
+
+- Offline synchronization conflicts may need extra rules.
+- Photo uploads may be slow on poor connections and drain batteries.
+- Drivers may need training to adopt the app during busy shifts.
+
+### Recommended Team
+
+- 1 Mobile Developer (Android) (1.0 FTE)
+- 1 Backend Developer (1.0 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 2.0 FTE (204 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="16" project_type="data_pipeline">
+<meeting_summary>
+An online retailer sells through its own WooCommerce shop, Amazon and a marketplace, and builds sales reports by hand in spreadsheets. They want a daily pipeline that extracts orders, refunds and products from the three channels into a cloud data warehouse, cleans and unifies them, and feeds dashboards with sales, margin and best-selling products per channel. The finance team wants the data from the previous day available every morning at 8:00. They already use Google Workspace.
+</meeting_summary>
+<estimation>
+## E-commerce Sales Data Warehouse with Daily ETL
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery: data sources, metrics and definitions | 12 | 750 |
+| Data warehouse setup (BigQuery) and access control | 8 | 500 |
+| WooCommerce extraction | 12 | 750 |
+| Amazon Selling Partner API extraction | 18 | 1,125 |
+| Marketplace extraction (API or CSV) | 12 | 750 |
+| Data modelling and transformations (dbt) | 24 | 1,500 |
+| Data quality tests and alerts | 10 | 625 |
+| Orchestration and daily scheduling | 10 | 625 |
+| Dashboards (Looker Studio): sales, margin and products | 18 | 1,125 |
+| Historical backfill of the last two years | 8 | 500 |
+| Documentation and handover to the finance team | 6 | 375 |
+
+### Totals
+
+- **Subtotal:** 138 h, 8,625 EUR
+- **Contingency (15%):** 20 h, 1,250 EUR
+- **Total:** 158 h, 9,875 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- The client provides API credentials for the three channels.
+- Product costs for margin calculations are available in WooCommerce.
+- Google Cloud and BigQuery costs are paid by the client.
+
+### Out of Scope
+
+- Real-time data and intraday reporting.
+- Forecasting and machine learning models.
+- Advertising data (planned for a later phase).
+
+### Risks
+
+- Amazon API approval and rate limits may delay the extraction.
+- Different refund and currency rules per channel may complicate the unified model.
+- Historical data may have gaps that the backfill cannot recover.
+
+### Recommended Team
+
+- 1 Data Engineer (1.0 FTE)
+- 1 Analytics Engineer (0.5 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 1.5 FTE (158 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="17" project_type="data_pipeline">
+<meeting_summary>
+A cold-chain logistics company has about 300 temperature sensors in trucks and warehouses that publish readings every minute over MQTT. Today the data is lost after a few hours. They want to ingest every reading, store it for two years, raise alerts by email and SMS when a temperature stays out of range for more than five minutes, and show live and historical charts per truck and warehouse. Quality managers must export a temperature report per shipment for their customers' audits.
+</meeting_summary>
+<estimation>
+## IoT Temperature Monitoring Pipeline for Cold-Chain Logistics
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery: sensors, message format and alert rules | 10 | 625 |
+| MQTT ingestion service | 16 | 1,000 |
+| Time-series database (TimescaleDB) and retention policies | 12 | 750 |
+| Stream processing for out-of-range detection | 20 | 1,250 |
+| Email and SMS alerting with escalation | 12 | 750 |
+| Devices, trucks, warehouses and shipments registry | 12 | 750 |
+| Live and historical charts per asset | 18 | 1,125 |
+| Temperature report per shipment (PDF and CSV) | 12 | 750 |
+| Load testing with simulated sensors | 10 | 625 |
+| Monitoring, backups and deployment | 12 | 750 |
+| Documentation and training | 6 | 375 |
+
+### Totals
+
+- **Subtotal:** 140 h, 8,750 EUR
+- **Contingency (15%):** 20 h, 1,250 EUR
+- **Total:** 160 h, 10,000 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- Sensors already publish JSON messages to an MQTT broker the client operates.
+- The link between sensors and shipments is available from the client's system.
+- SMS costs are paid by the client.
+
+### Out of Scope
+
+- Sensor hardware, installation and firmware.
+- Integration with the transport management system's API.
+- Predictive maintenance.
+
+### Risks
+
+- Sensor clocks may drift and create out-of-order readings.
+- Alert thresholds may need tuning to avoid false alarms.
+- Data volume (about 430,000 readings per day) may grow with new sensors.
+
+### Recommended Team
+
+- 1 Data Engineer (1.0 FTE)
+- 1 Backend Developer (0.5 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 1.5 FTE (160 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+
+<example index="18" project_type="data_pipeline">
+<meeting_summary>
+A consumer brand invests in Google Ads, Meta Ads and email campaigns, and measures conversions in GA4. Each channel reports its own numbers, and the marketing team spends a day per week reconciling them. They want a daily pipeline that loads spend, clicks and conversions from the three platforms and GA4 into a PostgreSQL database, unifies campaigns with a naming convention, and produces weekly reports of cost per acquisition and return on ad spend per channel, with a simple last-click attribution.
+</meeting_summary>
+<estimation>
+## Marketing Data Consolidation and Attribution Reports
+
+### Task Breakdown
+
+| Task | Hours | Cost (EUR) |
+|------|------:|-----------:|
+| Discovery: channels, metrics and campaign naming | 10 | 625 |
+| PostgreSQL setup and data model | 10 | 625 |
+| Google Ads connector | 12 | 750 |
+| Meta Ads connector | 12 | 750 |
+| Email platform connector | 8 | 500 |
+| GA4 export and sessions model | 14 | 875 |
+| Campaign unification and naming rules | 12 | 750 |
+| Last-click attribution model | 14 | 875 |
+| Weekly reports: cost per acquisition and ROAS | 14 | 875 |
+| Scheduling, monitoring and data quality checks | 10 | 625 |
+| Documentation and handover | 6 | 375 |
+
+### Totals
+
+- **Subtotal:** 122 h, 7,625 EUR
+- **Contingency (15%):** 18 h, 1,125 EUR
+- **Total:** 140 h, 8,750 EUR
+- **Blended rate:** 62.5 EUR/h
+- All prices exclude VAT.
+
+### Assumptions
+
+- The marketing team adopts the agreed campaign naming convention.
+- API access to the three platforms is granted to the project.
+- Reports are built on a BI tool the client already has.
+
+### Out of Scope
+
+- Multi-touch or data-driven attribution models.
+- Real-time bidding or budget optimization.
+- Offline sales and CRM data.
+
+### Risks
+
+- Old campaigns without the naming convention may not be unified.
+- Platform API changes may break connectors.
+- Consent and cookie restrictions may reduce the conversions GA4 measures.
+
+### Recommended Team
+
+- 1 Data Engineer (1.0 FTE)
+- 1 Data Analyst (0.5 FTE)
+
+### Estimated Duration
+
+**4 weeks** with 1.5 FTE (140 h at 30 productive hours per FTE per week).
+</estimation>
+</example>
+</examples>

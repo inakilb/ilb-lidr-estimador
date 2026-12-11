@@ -157,11 +157,14 @@ class EstimationStream:
     Errors are raised from the iteration: `ApiError` or `ApiUnavailable`.
     """
 
-    def __init__(self, http: httpx.Client, body: dict[str, Any]):
+    def __init__(
+        self, http: httpx.Client, body: dict[str, Any], params: dict[str, str] | None = None
+    ):
         self.request_id = str(uuid.uuid4())
         self.result: dict[str, Any] | None = None
         self._http = http
         self._body = body
+        self._params = params or None
         self._deltas = self._events()
 
     def __iter__(self) -> Iterator[str]:
@@ -174,7 +177,12 @@ class EstimationStream:
         headers = {"X-Request-ID": self.request_id}
         try:
             with self._http.stream(
-                "POST", STREAM_PATH, json=self._body, headers=headers, timeout=STREAM_TIMEOUT
+                "POST",
+                STREAM_PATH,
+                json=self._body,
+                params=self._params,
+                headers=headers,
+                timeout=STREAM_TIMEOUT,
             ) as response:
                 if response.status_code != 200:
                     response.read()
@@ -215,21 +223,22 @@ class EstimatorClient:
         return self._get(CONFIG_PATH)
 
     def context(self, parameters: dict[str, str] | None = None) -> dict[str, Any]:
-        """`GET /api/v1/context`: `system_prompts` (with/without examples) for the prompt
-        parameters given (`project_type`, `detail_level`, `output_format`; None values and
-        missing ones take the API's defaults) and `examples`."""
+        """`GET /api/v1/context`: `system_prompts` (with/without examples) for the prompt version
+        and parameters given (`prompt_version`, `project_type`, `detail_level`, `output_format`;
+        None values and missing ones take the API's defaults) and the `examples` it includes."""
         params = {k: v for k, v in (parameters or {}).items() if v is not None}
         return self._get(CONTEXT_PATH, params=params)
 
     def stream_estimation(self, description: str, options: dict[str, Any]) -> EstimationStream:
         """Start a streamed estimation (the request is sent when the iteration starts).
         `options` are the prompt parameters (`project_type`, `detail_level`, `output_format`,
-        required by the API) and the request options (`provider`, `model`, `use_examples`,
-        `evaluate`, `use_cache`); None values are left out, so the API uses its defaults (or
-        answers 422 for a missing parameter)."""
-        body = {"description": description}
-        body.update({name: value for name, value in options.items() if value is not None})
-        return EstimationStream(self.http, body)
+        required by the API), the request options (`provider`, `model`, `use_examples`,
+        `evaluate`, `use_cache`) and `prompt_version`, sent as a query parameter; None values
+        are left out, so the API uses its defaults (or answers 422 for a missing parameter)."""
+        options = {name: value for name, value in options.items() if value is not None}
+        version = options.pop("prompt_version", None)
+        body = {"description": description, **options}
+        return EstimationStream(self.http, body, {"prompt_version": version} if version else None)
 
     def _get(self, path: str, params: dict[str, str] | None = None) -> dict[str, Any]:
         try:

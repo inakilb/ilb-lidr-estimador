@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app.main import app
-from app.prompts.loader import load_examples
+from app.prompts.loader import load_examples, select_examples
 from app.routers.estimations import settings_dependency
 from app.schemas.parameters import (
     DEFAULT_PROMPT_PARAMETERS,
@@ -142,8 +142,14 @@ def test_prompts_match_what_the_llm_receives(get):
 
 def test_examples_listed(get):
     examples = get("/context", make_settings()).json()["examples"]
+    selected = select_examples("v3", DEFAULT_PROMPT_PARAMETERS.project_type)
     assert examples == [
-        {"meeting_summary": e.meeting_summary, "estimation": e.estimation} for e in load_examples()
+        {
+            "meeting_summary": e.meeting_summary,
+            "estimation": e.estimation,
+            "project_type": e.project_type.value,
+        }
+        for e in selected
     ]
 
 
@@ -188,7 +194,8 @@ def test_models_follow_the_list(get):
 
 def test_config_lists_the_prompt_parameters(get):
     body = get("/config", make_settings()).json()
-    assert body["prompt_version"] == "v2"
+    assert body["prompt_version"] == "v3"
+    assert body["prompt_versions"] == ["v1", "v2", "v3"]
     assert body["parameters"] == {
         "project_type": {
             "values": [
@@ -212,7 +219,7 @@ def test_config_lists_the_prompt_parameters(get):
 def test_context_defaults_to_the_default_parameters(get):
     body = get("/context", make_settings()).json()
     assert (body["prompt_version"], body["project_type"], body["detail_level"]) == (
-        "v2",
+        "v3",
         "web_saas",
         "detailed",
     )
@@ -239,3 +246,30 @@ def test_context_for_chosen_parameters(get):
 
 def test_context_rejects_an_unknown_parameter_value(get):
     assert get("/context?output_format=pdf", make_settings()).status_code == 422
+
+
+# --------------------------------------------------------------------------- prompt versions
+
+
+def test_context_of_another_version(get):
+    body = get("/context?prompt_version=v2&project_type=mobile_app", make_settings()).json()
+    mobile = PromptParameters(
+        ProjectType.MOBILE_APP, DetailLevel.DETAILED, OutputFormat.PHASES_TABLE
+    )
+    assert body["prompt_version"] == "v2"
+    assert body["system_prompts"]["with_examples"] == build_system_prompt(True, mobile, "v2")
+    assert len(body["examples"]) == len(load_examples("v2")) == 7
+    assert {e["project_type"] for e in body["examples"]} == {None}
+
+
+def test_context_examples_of_the_type_in_v3(get):
+    body = get("/context?project_type=data_pipeline", make_settings()).json()
+    assert body["prompt_version"] == "v3" and len(body["examples"]) >= 3
+    assert {e["project_type"] for e in body["examples"]} == {"data_pipeline"}
+
+
+@pytest.mark.parametrize("version", ["v9", "../v1", "V3", "latest"])
+def test_context_rejects_an_unknown_version(get, version):
+    response = get(f"/context?prompt_version={version}", make_settings())
+    assert response.status_code == 422
+    assert "Available: v1, v2, v3" in response.json()["detail"]

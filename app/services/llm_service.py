@@ -40,6 +40,7 @@ or empty answers, with their tokens and cost: they are billed too), `estimation_
 Never the API key or the description text.
 """
 
+import hashlib
 import os
 import time
 from collections.abc import Generator, Iterator
@@ -63,7 +64,14 @@ import openai
 from app import model_catalog
 from app.config import Settings, get_settings
 from app.logging_config import get_logger
-from app.prompts.loader import DEFAULT_PROMPT_VERSION, render_system_prompt, render_user_message
+from app.prompts.loader import (
+    DEFAULT_PROMPT_VERSION,
+    check_version,
+    render_system_prompt,
+    render_user_message,
+    select_examples,
+    uses_parameters,
+)
 from app.schemas.parameters import (
     DEFAULT_PROMPT_PARAMETERS,
     DetailLevel,
@@ -171,10 +179,18 @@ def _elapsed_ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 1)
 
 
-def _parameter_fields(parameters: PromptParameters) -> dict[str, str]:
-    """The prompt version and parameters, as log fields."""
+def _parameter_fields(
+    parameters: PromptParameters, prompt_version: str, use_examples: bool
+) -> dict[str, str | int]:
+    """The prompt version, a hash prefix of the system prompt sent, its number of examples and
+    the parameters, as log fields: every estimation can be traced to its exact prompt, also
+    when the prompt comes from the cache of build_system_prompt()."""
+    system = build_system_prompt(use_examples, parameters, prompt_version)
+    examples = select_examples(prompt_version, parameters.project_type) if use_examples else []
     return {
-        "prompt_version": DEFAULT_PROMPT_VERSION,
+        "prompt_version": prompt_version,
+        "system_prompt_sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()[:16],
+        "example_count": len(examples),
         "project_type": parameters.project_type.value,
         "detail_level": parameters.detail_level.value,
         "output_format": parameters.output_format.value,
@@ -187,11 +203,12 @@ def _parameter_fields(parameters: PromptParameters) -> dict[str, str]:
 _EVALUATED_DETAIL_LEVELS = (DetailLevel.MEDIUM, DetailLevel.DETAILED)
 
 
-def _evaluate(estimation: str, evaluate: bool, parameters: PromptParameters):
-    """Evaluate when asked and when the format is the one the evaluation checks; log either."""
+def _evaluate(estimation: str, evaluate: bool, parameters: PromptParameters, prompt_version: str):
+    """Evaluate when asked and when the format is the one the evaluation checks; log either.
+    A version without parameters (v1) always asks for the table format."""
     if not evaluate:
         return None
-    if (
+    if uses_parameters(prompt_version) and (
         parameters.output_format is not OutputFormat.PHASES_TABLE
         or parameters.detail_level not in _EVALUATED_DETAIL_LEVELS
     ):
@@ -221,6 +238,7 @@ def _build_result(
     cache_creation_input_tokens: int,
     use_examples: bool = True,
     parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
     evaluate: bool = True,
     response_cache: str = "disabled",
     fallback_from: str | None = None,
@@ -242,7 +260,7 @@ def _build_result(
     fields = {
         **asdict(call),
         "use_examples": use_examples,
-        **_parameter_fields(parameters),
+        **_parameter_fields(parameters, prompt_version, use_examples),
         **tokens,
         "cost_usd": cost,
     }
@@ -258,7 +276,7 @@ def _build_result(
     log.info(
         "estimation_generated", response_cache=response_cache, fallback_from=fallback_from, **fields
     )
-    evaluation = _evaluate(estimation, evaluate, parameters)
+    evaluation = _evaluate(estimation, evaluate, parameters, prompt_version)
     return EstimationResult(
         estimation=estimation,
         model=call.model,
@@ -266,11 +284,11 @@ def _build_result(
         estimated_cost_usd=cost,
         use_examples=use_examples,
         parameters=parameters,
+        prompt_version=prompt_version,
         evaluation=evaluation,
         llm_duration_ms=call.llm_duration_ms,
         first_token_ms=call.first_token_ms,
         cache_status=response_cache,
-        prompt_version=DEFAULT_PROMPT_VERSION,
         **tokens,
     )
 
@@ -301,30 +319,36 @@ def _log_request_failed(
 
 @lru_cache
 def build_system_prompt(
-    use_examples: bool = True, parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS
+    use_examples: bool = True,
+    parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
 ) -> str:
     """The system prompt for some prompt parameters, with or without the CAG examples,
     rendered from the default prompt version's templates.
 
     Each variant is deterministic (no timestamps or per-request data) so it can be cached.
     """
-    return render_system_prompt(use_examples, parameters)
+    return render_system_prompt(use_examples, parameters, prompt_version)
 
 
 def build_user_message(
-    description: str, parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS
+    description: str,
+    parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
 ) -> str:
     """The user message wrapping the description in tags. Rejects empty input."""
-    return render_user_message(description, parameters=parameters)
+    return render_user_message(description, prompt_version, parameters)
 
 
-def openai_prompt_cache_key(use_examples: bool, parameters: PromptParameters) -> str:
+def openai_prompt_cache_key(
+    use_examples: bool, parameters: PromptParameters, prompt_version: str = DEFAULT_PROMPT_VERSION
+) -> str:
     """OpenAI's `prompt_cache_key` for one system prompt variant: prompt version, parameters
     and whether the examples are included."""
     return "-".join(
         [
             OPENAI_PROMPT_CACHE_KEY_PREFIX,
-            DEFAULT_PROMPT_VERSION,
+            prompt_version,
             parameters.project_type.value,
             parameters.detail_level.value,
             parameters.output_format.value,
@@ -354,6 +378,7 @@ def _call_kwargs(
     description: str,
     use_examples: bool,
     parameters: PromptParameters,
+    prompt_version: str,
     *,
     stream: bool,
 ) -> dict[str, Any]:
@@ -371,7 +396,7 @@ def _call_kwargs(
     provider = settings.llm_provider
     model = settings.llm_model
     info = PROVIDERS[provider]
-    system_prompt = build_system_prompt(use_examples, parameters)
+    system_prompt = build_system_prompt(use_examples, parameters, prompt_version)
     kwargs: dict[str, Any] = {
         "model": f"{info.prefix}/{model}",
         "api_key": getattr(settings, info.key_field).get_secret_value(),  # validated earlier
@@ -389,10 +414,12 @@ def _call_kwargs(
     else:
         system = system_prompt
         kwargs["max_completion_tokens"] = MAX_TOKENS
-        kwargs["prompt_cache_key"] = openai_prompt_cache_key(use_examples, parameters)
+        kwargs["prompt_cache_key"] = openai_prompt_cache_key(
+            use_examples, parameters, prompt_version
+        )
     kwargs["messages"] = [
         {"role": "system", "content": system},
-        {"role": "user", "content": build_user_message(description, parameters)},
+        {"role": "user", "content": build_user_message(description, parameters, prompt_version)},
     ]
     kwargs.update(model_catalog.request_options(model))
     if stream:
@@ -538,6 +565,7 @@ def _log_request_started(
     model: str,
     use_examples: bool,
     parameters: PromptParameters,
+    prompt_version: str,
     description_chars: int,
     streamed: bool,
 ) -> None:
@@ -546,7 +574,7 @@ def _log_request_started(
         provider=provider,
         model=model,
         use_examples=use_examples,
-        **_parameter_fields(parameters),
+        **_parameter_fields(parameters, prompt_version, use_examples),
         streamed=streamed,
         description_chars=description_chars,
     )
@@ -582,6 +610,7 @@ def _log_cancelled(
     model: str,
     use_examples: bool,
     parameters: PromptParameters,
+    prompt_version: str,
     description_chars: int,
 ) -> None:
     """Log a stream closed by its consumer, with what is known at that point.
@@ -596,7 +625,7 @@ def _log_cancelled(
         model_snapshot=progress.model_snapshot,
         provider_request_id=progress.provider_request_id,
         use_examples=use_examples,
-        **_parameter_fields(parameters),
+        **_parameter_fields(parameters, prompt_version, use_examples),
         description_chars=description_chars,
         output_chars=progress.output_chars,
         first_token_ms=progress.first_token_ms,
@@ -618,16 +647,19 @@ def _generate(
     *,
     use_examples: bool = True,
     parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
     evaluate: bool = True,
     response_cache: str = "disabled",
     fallback_from: str | None = None,
 ) -> EstimationResult:
     """One LiteLLM call, one response: the estimation and its metadata."""
     provider, model = settings.llm_provider, settings.llm_model
-    kwargs = _call_kwargs(settings, description, use_examples, parameters, stream=False)
+    kwargs = _call_kwargs(
+        settings, description, use_examples, parameters, prompt_version, stream=False
+    )
     description_chars = len(description.strip())
     _log_request_started(
-        provider, model, use_examples, parameters, description_chars, streamed=False
+        provider, model, use_examples, parameters, prompt_version, description_chars, streamed=False
     )
 
     start = time.perf_counter()
@@ -652,6 +684,7 @@ def _generate(
         incomplete=_incomplete(choice.finish_reason, getattr(message, "refusal", None)),
         use_examples=use_examples,
         parameters=parameters,
+        prompt_version=prompt_version,
         evaluate=evaluate,
         response_cache=response_cache,
         fallback_from=fallback_from,
@@ -665,6 +698,7 @@ def _stream(
     *,
     use_examples: bool = True,
     parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
     evaluate: bool = True,
     response_cache: str = "disabled",
     fallback_from: str | None = None,
@@ -672,10 +706,12 @@ def _stream(
     """One streamed LiteLLM call: yield text deltas, return the result built from the finish
     reason and the final usage chunk."""
     provider, model = settings.llm_provider, settings.llm_model
-    kwargs = _call_kwargs(settings, description, use_examples, parameters, stream=True)
+    kwargs = _call_kwargs(
+        settings, description, use_examples, parameters, prompt_version, stream=True
+    )
     description_chars = len(description.strip())
     _log_request_started(
-        provider, model, use_examples, parameters, description_chars, streamed=True
+        provider, model, use_examples, parameters, prompt_version, description_chars, streamed=True
     )
 
     progress = _StreamProgress(start=time.perf_counter())
@@ -713,6 +749,7 @@ def _stream(
             model=model,
             use_examples=use_examples,
             parameters=parameters,
+            prompt_version=prompt_version,
             description_chars=description_chars,
         )
         raise
@@ -745,6 +782,7 @@ def _stream(
         incomplete=_incomplete(finish_reason, "".join(refusal)),
         use_examples=use_examples,
         parameters=parameters,
+        prompt_version=prompt_version,
         evaluate=evaluate,
         response_cache=response_cache,
         fallback_from=fallback_from,
@@ -863,12 +901,18 @@ def _resolve_settings(settings: Settings, provider_name: str, model: str | None)
 
 
 def _prepare(
-    description: str, settings: Settings | None, provider: str | None, model: str | None
+    description: str,
+    settings: Settings | None,
+    provider: str | None,
+    model: str | None,
+    parameters: PromptParameters,
+    prompt_version: str,
 ) -> Settings:
     """Checks shared by both entry points, done before any request: the settings for this
-    request (effective provider and model)."""
+    request (effective provider and model). The description is checked with the request's own
+    prompt version, so the render log never names another one."""
     settings = settings or get_settings()
-    build_user_message(description)  # validate before choosing a provider
+    build_user_message(description, parameters, prompt_version)  # before choosing a provider
     name = provider or settings.llm_provider
     if name not in PROVIDERS:
         raise UnsupportedProviderError(
@@ -907,13 +951,17 @@ class _CachePlan:
 
 
 def _request_cache_key(
-    description: str, settings: Settings, use_examples: bool, parameters: PromptParameters
+    description: str,
+    settings: Settings,
+    use_examples: bool,
+    parameters: PromptParameters,
+    prompt_version: str,
 ) -> str:
     """The key of everything that shapes the request sent to the LLM (never `evaluate`). The
     prompt version and parameters are in it through the system prompt text."""
     return cache_key(
-        system=build_system_prompt(use_examples, parameters),
-        user=build_user_message(description, parameters),
+        system=build_system_prompt(use_examples, parameters, prompt_version),
+        user=build_user_message(description, parameters, prompt_version),
         provider=settings.llm_provider,
         model=settings.llm_model,
         request_options=model_catalog.request_options(settings.llm_model),
@@ -930,6 +978,7 @@ def _plan_cache(
     settings: Settings,
     use_examples: bool,
     parameters: PromptParameters,
+    prompt_version: str,
     use_cache: bool,
 ) -> _CachePlan:
     """Look the request up (unless bypassed). A failed lookup is not retried for storing, so a
@@ -937,7 +986,7 @@ def _plan_cache(
     cache = get_cache(settings)
     if cache is None:
         return _CachePlan("disabled")
-    key = _request_cache_key(description, settings, use_examples, parameters)
+    key = _request_cache_key(description, settings, use_examples, parameters, prompt_version)
     if not use_cache:
         return _CachePlan("bypass", cache, key)
     try:
@@ -956,6 +1005,7 @@ def _hit_result(
     *,
     evaluate: bool,
     parameters: PromptParameters,
+    prompt_version: str,
     streamed: bool,
     first_token_ms: float | None = None,
 ) -> EstimationResult:
@@ -973,7 +1023,7 @@ def _hit_result(
         saved_cost_usd=entry["estimated_cost_usd"],
         streamed=streamed,
     )
-    evaluation = _evaluate(entry["estimation"], evaluate, parameters)
+    evaluation = _evaluate(entry["estimation"], evaluate, parameters, prompt_version)
     return EstimationResult(
         estimation=entry["estimation"],
         model=entry["model"],
@@ -990,7 +1040,7 @@ def _hit_result(
         cache_status="hit",
         cache_saved=saved,
         # The key holds the prompt version and parameters, so they are the request's.
-        prompt_version=DEFAULT_PROMPT_VERSION,
+        prompt_version=prompt_version,
         parameters=parameters,
     )
 
@@ -1029,14 +1079,23 @@ def _store(plan: _CachePlan, result: EstimationResult, settings: Settings) -> Es
 
 
 def _replay_hit(
-    plan: _CachePlan, evaluate: bool, parameters: PromptParameters, start: float
+    plan: _CachePlan,
+    evaluate: bool,
+    parameters: PromptParameters,
+    prompt_version: str,
+    start: float,
 ) -> Generator[str, None, EstimationResult]:
     """A streamed hit: the stored text as one delta, then the hit result."""
     assert plan.entry is not None
     first_token_ms = _elapsed_ms(start)
     yield plan.entry["estimation"]
     return _hit_result(
-        plan, evaluate=evaluate, parameters=parameters, streamed=True, first_token_ms=first_token_ms
+        plan,
+        evaluate=evaluate,
+        parameters=parameters,
+        prompt_version=prompt_version,
+        streamed=True,
+        first_token_ms=first_token_ms,
     )
 
 
@@ -1107,21 +1166,29 @@ def _attempt(
     *,
     use_examples: bool,
     parameters: PromptParameters,
+    prompt_version: str,
     evaluate: bool,
     use_cache: bool,
     fallback: FallbackInfo | None,
 ) -> EstimationResult:
     """One target: cache lookup, then a hit or a call, then the store (under this target's
     key, so a fallback answer never fills the requested target's key)."""
-    plan = _plan_cache(description, settings, use_examples, parameters, use_cache)
+    plan = _plan_cache(description, settings, use_examples, parameters, prompt_version, use_cache)
     if plan.status == "hit":
-        hit = _hit_result(plan, evaluate=evaluate, parameters=parameters, streamed=False)
+        hit = _hit_result(
+            plan,
+            evaluate=evaluate,
+            parameters=parameters,
+            prompt_version=prompt_version,
+            streamed=False,
+        )
         return _with_fallback(hit, fallback)
     result = _generate(
         description,
         settings,
         use_examples=use_examples,
         parameters=parameters,
+        prompt_version=prompt_version,
         evaluate=evaluate,
         response_cache=plan.status,
         fallback_from=fallback.requested if fallback else None,
@@ -1135,6 +1202,7 @@ def _attempt_stream(
     *,
     use_examples: bool,
     parameters: PromptParameters,
+    prompt_version: str,
     evaluate: bool,
     use_cache: bool,
     fallback: FallbackInfo | None,
@@ -1142,9 +1210,9 @@ def _attempt_stream(
     """One streamed target. The cache is looked up now (eagerly), the call starts on the
     first `next()`."""
     start = time.perf_counter()
-    plan = _plan_cache(description, settings, use_examples, parameters, use_cache)
+    plan = _plan_cache(description, settings, use_examples, parameters, prompt_version, use_cache)
     if plan.status == "hit":
-        deltas = _replay_hit(plan, evaluate, parameters, start)
+        deltas = _replay_hit(plan, evaluate, parameters, prompt_version, start)
     else:
         deltas = _stream_and_store(
             _stream(
@@ -1152,6 +1220,7 @@ def _attempt_stream(
                 settings,
                 use_examples=use_examples,
                 parameters=parameters,
+                prompt_version=prompt_version,
                 evaluate=evaluate,
                 response_cache=plan.status,
                 fallback_from=fallback.requested if fallback else None,
@@ -1176,6 +1245,7 @@ def _fallback_stream(
     *,
     use_examples: bool,
     parameters: PromptParameters,
+    prompt_version: str,
     evaluate: bool,
     use_cache: bool,
 ) -> Generator[str, None, EstimationResult]:
@@ -1209,6 +1279,7 @@ def _fallback_stream(
                     targets[index],
                     use_examples=use_examples,
                     parameters=parameters,
+                    prompt_version=prompt_version,
                     evaluate=evaluate,
                     use_cache=use_cache,
                     fallback=_fallback_info(targets[0], failed),
@@ -1226,6 +1297,7 @@ def generate_estimation(
     *,
     use_examples: bool = True,
     parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
     evaluate: bool = True,
     provider: str | None = None,
     model: str | None = None,
@@ -1246,6 +1318,7 @@ def generate_estimation(
 
     Raises:
         ValueError: the description is empty.
+        UnknownPromptVersionError: `prompt_version` is not an existing version.
         UnsupportedModelError: `model` is not a catalog model of the request's provider.
         ProviderNotConfiguredError: the request's provider has no API key configured.
         UnsupportedProviderError: the request's provider is not implemented yet.
@@ -1253,7 +1326,8 @@ def generate_estimation(
         IncompleteEstimationError: the model returned no usable estimation.
     """
     configured = settings or get_settings()
-    requested = _prepare(description, configured, provider, model)
+    check_version(prompt_version)  # UnknownPromptVersionError before any request
+    requested = _prepare(description, configured, provider, model, parameters, prompt_version)
     targets = [requested, *_fallback_targets(configured, requested)]
     failed: list[FailedAttempt] = []
     for index, target in enumerate(targets):
@@ -1263,6 +1337,7 @@ def generate_estimation(
                 target,
                 use_examples=use_examples,
                 parameters=parameters,
+                prompt_version=prompt_version,
                 evaluate=evaluate,
                 use_cache=use_cache,
                 fallback=_fallback_info(requested, failed),
@@ -1282,6 +1357,7 @@ def stream_estimation(
     *,
     use_examples: bool = True,
     parameters: PromptParameters = DEFAULT_PROMPT_PARAMETERS,
+    prompt_version: str = DEFAULT_PROMPT_VERSION,
     evaluate: bool = True,
     provider: str | None = None,
     model: str | None = None,
@@ -1295,6 +1371,7 @@ def stream_estimation(
 
     Raises:
         ValueError: the description is empty.
+        UnknownPromptVersionError: `prompt_version` is not an existing version.
         UnsupportedModelError: `model` is not a catalog model of the request's provider.
         ProviderNotConfiguredError: the request's provider has no API key configured.
         UnsupportedProviderError: the request's provider is not implemented yet.
@@ -1304,10 +1381,12 @@ def stream_estimation(
         IncompleteEstimationError: the model returned no usable estimation.
     """
     configured = settings or get_settings()
-    requested = _prepare(description, configured, provider, model)
+    check_version(prompt_version)  # UnknownPromptVersionError before any request
+    requested = _prepare(description, configured, provider, model, parameters, prompt_version)
     options = {
         "use_examples": use_examples,
         "parameters": parameters,
+        "prompt_version": prompt_version,
         "evaluate": evaluate,
         "use_cache": use_cache,
     }

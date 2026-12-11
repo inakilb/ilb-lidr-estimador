@@ -451,29 +451,39 @@ def _form_key(name: str) -> str:
     return f"form_{name}"
 
 
-def form_parameters(config: dict[str, Any] | None) -> dict[str, str]:
-    """The prompt parameters of the form's last submission (Streamlit commits a form's values
-    to `st.session_state` when it is submitted, before the run starts), or the defaults /config
-    suggests before any submission. A value the API no longer offers falls back to its default;
-    without /config, the suggested defaults of DEFAULT_OPTIONS."""
-    parameters = {}
+def form_parameters(config: dict[str, Any] | None) -> dict[str, str | None]:
+    """The prompt parameters and prompt version of the form's last submission (Streamlit commits
+    a form's values to `st.session_state` when it is submitted, before the run starts), or the
+    defaults /config suggests before any submission. A value the API no longer offers falls back
+    to its default; without /config, the suggested defaults of DEFAULT_OPTIONS and no version
+    (the API's default)."""
+    parameters: dict[str, str | None] = {}
     for name in PARAMETER_NAMES:
         options = config["parameters"][name] if config is not None else None
         default = options["default"] if options else DEFAULT_OPTIONS[name]
         value = st.session_state.get(_form_key(name))
         allowed = options["values"] if options else [default]
         parameters[name] = value if value in allowed else default
+    version = st.session_state.get(_form_key("prompt_version"))
+    if config is None:
+        parameters["prompt_version"] = None
+    else:
+        known = config["prompt_versions"]
+        parameters["prompt_version"] = version if version in known else config["prompt_version"]
     return parameters
 
 
 def parameters_caption(parameters: dict[str, str | None]) -> str:
-    """Project type · detail level · output format, with their Spanish names."""
-    return " · ".join(parameter_label(name, parameters.get(name)) for name in PARAMETER_NAMES)
+    """Project type · detail level · output format, with their Spanish names, and the prompt
+    version when known."""
+    caption = " · ".join(parameter_label(name, parameters.get(name)) for name in PARAMETER_NAMES)
+    version = parameters.get("prompt_version")
+    return f"{caption} · prompt {version}" if version else caption
 
 
 def render_form(config: dict[str, Any] | None) -> tuple[str | None, str]:
-    """The estimation form (session 4): the description, the three prompt parameters and the
-    "Estimar" and "Ver prompt" buttons. Returns the pressed button ("estimate", "preview" or
+    """The estimation form (session 4): the description, the three prompt parameters, the prompt
+    version and the "Estimar" and "Ver prompt" buttons. Returns the pressed button ("estimate", "preview" or
     None) and the description. The fields are kept after submitting (re-estimate the same text
     with other parameters). Without /config, the selectors are left out (the defaults are sent).
     """
@@ -499,9 +509,21 @@ def render_form(config: dict[str, Any] | None) -> tuple[str | None, str]:
                         key=key,
                         format_func=lambda v, name=name: parameter_label(name, v),
                     )
+            key = _form_key("prompt_version")
+            if st.session_state.get(key) not in config["prompt_versions"]:
+                st.session_state[key] = current["prompt_version"]
+            st.selectbox(
+                "Versión del prompt",
+                config["prompt_versions"],
+                key=key,
+                help=(
+                    "v3 (por defecto) envía solo los ejemplos del tipo de proyecto; v2, todos; "
+                    "v1 es el prompt anterior a los parámetros."
+                ),
+            )
             st.caption(
-                f"El prompt (`{config['prompt_version']}`) se construye con estos parámetros. "
-                "«Ver prompt» lo muestra en el panel lateral sin estimar."
+                "El prompt se construye con estos parámetros. «Ver prompt» lo muestra en el "
+                "panel lateral sin estimar."
             )
         buttons = st.columns(2)
         with buttons[0]:
@@ -635,7 +657,9 @@ def render_context(
         if not use_examples:
             st.info(EXAMPLES_NOT_SENT)
         for index, example in enumerate(examples, start=1):
-            with st.expander(f"{index}. {_example_title(example['meeting_summary'])}"):
+            kind = example.get("project_type")
+            label = f" · {parameter_label('project_type', kind)}" if kind else ""
+            with st.expander(f"{index}. {_example_title(example['meeting_summary'])}{label}"):
                 st.caption(example["meeting_summary"])
                 st.markdown(example["estimation"])
 

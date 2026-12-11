@@ -62,9 +62,10 @@ def key_for(
     settings=None,
     use_examples=True,
     parameters=DEFAULT_PROMPT_PARAMETERS,
+    prompt_version="v3",
 ):
     return svc._request_cache_key(
-        description, settings or make_settings(), use_examples, parameters
+        description, settings or make_settings(), use_examples, parameters, prompt_version
     )
 
 
@@ -225,7 +226,8 @@ def test_unreadable_entry_is_a_miss(redis_fake, fake_anthropic):
     client = fake_anthropic(anthropic_response(FIRST))
     settings = cached_settings()
     redis_fake.set(
-        svc._request_cache_key(TRANSCRIPTION, settings, True, DEFAULT_PROMPT_PARAMETERS), "not json"
+        svc._request_cache_key(TRANSCRIPTION, settings, True, DEFAULT_PROMPT_PARAMETERS, "v3"),
+        "not json",
     )
     result = svc.generate_estimation(TRANSCRIPTION, settings)
     assert result.cache_status == "miss" and len(client.calls) == 1
@@ -321,7 +323,9 @@ def test_cache_events(redis_fake, fake_anthropic, caplog):
     text = caplog.text
     for secret in (TRANSCRIPTION, FAKE_REDIS_PASSWORD, FAKE_REDIS_URL, FAKE_ANTHROPIC_KEY):
         assert secret not in text
-    full_key = svc._request_cache_key(TRANSCRIPTION, settings, True, DEFAULT_PROMPT_PARAMETERS)
+    full_key = svc._request_cache_key(
+        TRANSCRIPTION, settings, True, DEFAULT_PROMPT_PARAMETERS, "v3"
+    )
     assert full_key not in text
 
 
@@ -352,8 +356,11 @@ def test_fallback_answer_stored_under_the_answering_provider(
         settings.model_copy(update={"llm_provider": "openai", "llm_model": "gpt-4o-mini"}),
         True,
         DEFAULT_PROMPT_PARAMETERS,
+        "v3",
     )
-    anthropic_key = svc._request_cache_key(TRANSCRIPTION, settings, True, DEFAULT_PROMPT_PARAMETERS)
+    anthropic_key = svc._request_cache_key(
+        TRANSCRIPTION, settings, True, DEFAULT_PROMPT_PARAMETERS, "v3"
+    )
     assert set(stored_entries(redis_fake)) == {openai_key}
     assert anthropic_key not in stored_entries(redis_fake)
 
@@ -388,4 +395,9 @@ def test_hit_echoes_the_prompt_parameters(redis_fake, fake_anthropic):
     svc.generate_estimation(TRANSCRIPTION, settings, parameters=chosen)
     hit = svc.generate_estimation(TRANSCRIPTION, settings, parameters=chosen)
     assert len(client.calls) == 1 and hit.cache_status == "hit"
-    assert hit.parameters == chosen and hit.prompt_version == "v2"
+    assert hit.parameters == chosen and hit.prompt_version == "v3"
+
+
+def test_key_changes_with_the_prompt_version():
+    keys = {version: key_for(prompt_version=version) for version in ("v1", "v2", "v3")}
+    assert len(set(keys.values())) == 3

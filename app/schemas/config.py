@@ -65,7 +65,12 @@ class ConfigResponse(BaseModel):
         description="Whether a response cache is configured (REDIS_URL set); Redis is not "
         "contacted, see GET /health for whether it answers."
     )
-    prompt_version: str = Field(description="Default prompt version.", examples=["v2"])
+    prompt_version: str = Field(description="Default prompt version.", examples=["v3"])
+    prompt_versions: list[str] = Field(
+        description="Every available prompt version, in numeric order; a request may choose one "
+        "with the prompt_version query parameter.",
+        examples=[["v1", "v2", "v3"]],
+    )
     parameters: PromptParameterOptions = Field(
         description="Values of the required prompt parameters, and the default a form should "
         "preselect (the API itself has no default: requests must send them)."
@@ -84,16 +89,22 @@ class ExampleEntry(BaseModel):
 
     meeting_summary: str
     estimation: str = Field(description="The example estimation, in Markdown.")
+    project_type: ProjectType | None = Field(
+        default=None,
+        description="The example's project type, in versions that select examples by type (v3).",
+    )
 
 
 class ContextResponse(BaseModel):
     """The CAG context: the system prompts for some prompt parameters, and the examples."""
 
-    prompt_version: str = Field(description="Prompt version of the prompts.", examples=["v2"])
+    prompt_version: str = Field(description="Prompt version of the prompts.", examples=["v3"])
     project_type: ProjectType
     detail_level: DetailLevel
     output_format: OutputFormat
     system_prompts: SystemPrompts = Field(
         description="Both system prompts for these prompt parameters."
     )
-    examples: list[ExampleEntry]
+    examples: list[ExampleEntry] = Field(
+        description="The examples the prompt includes for this version and project type."
+    )

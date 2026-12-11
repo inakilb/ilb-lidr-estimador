@@ -20,9 +20,15 @@ from streamlit.testing.v1 import AppTest
 
 import api_client
 from app.main import app as api_app
-from app.prompts.loader import load_examples
+from app.prompts.loader import select_examples
 from app.schemas.limits import MAX_DESCRIPTION_CHARS
-from app.schemas.parameters import DetailLevel, OutputFormat, ProjectType, PromptParameters
+from app.schemas.parameters import (
+    DEFAULT_PROMPT_PARAMETERS,
+    DetailLevel,
+    OutputFormat,
+    ProjectType,
+    PromptParameters,
+)
 from app.services import llm_service
 from helpers import (
     FAKE_ANTHROPIC_KEY,
@@ -464,8 +470,9 @@ def test_sidebar_on_first_load(configured):
     (code,) = at.sidebar.code
     assert code.value == llm_service.build_system_prompt()
     examples = [x for x in at.sidebar.expander if not x.label.startswith("Ver el prompt")]
-    assert len(examples) == len(load_examples())
-    assert f"Contexto CAG ({len(load_examples())} ejemplos)" in text
+    selected = select_examples("v3", ProjectType.WEB_SAAS)  # default version and type
+    assert len(examples) == len(selected) == 3
+    assert f"Contexto CAG ({len(selected)} ejemplos)" in text
     (info,) = at.sidebar.info
     assert "Todavía no hay ninguna estimación" in info.value
     assert not at.sidebar.metric
@@ -474,7 +481,9 @@ def test_sidebar_on_first_load(configured):
 def test_examples_shown_in_full(configured):
     at = run_app()
     examples = [x for x in at.sidebar.expander if not x.label.startswith("Ver el prompt")]
-    for expander, example in zip(examples, load_examples(), strict=True):
+    for expander, example in zip(
+        examples, select_examples("v3", ProjectType.WEB_SAAS), strict=True
+    ):
         assert expander.caption[0].value == example.meeting_summary
         assert expander.markdown[0].value == example.estimation
 
@@ -964,7 +973,10 @@ def test_form_on_first_load(configured):
         "Tipo de proyecto",
         "Nivel de detalle",
         "Formato de salida",
+        "Versión del prompt",
     ]
+    assert form_select(at, "prompt_version").value == "v3"
+    assert form_select(at, "prompt_version").options == ["v1", "v2", "v3"]
     assert [
         form_select(at, n).value for n in ("project_type", "detail_level", "output_format")
     ] == [
@@ -1003,12 +1015,13 @@ def test_estimate_with_the_selected_parameters(configured, fake_anthropic):
         "project_type": "ecommerce",
         "detail_level": "summary",
         "output_format": "narrative",
+        "prompt_version": "v3",
     }
     metrics = turn["reply"]["metrics"]
     assert (metrics["project_type"], metrics["output_format"], metrics["prompt_version"]) == (
         "ecommerce",
         "narrative",
-        "v2",
+        "v3",
     )
     # The text stays in the form, and the sidebar shows the prompt that was sent.
     assert at.text_area(key="form_description").value == TRANSCRIPTION_1
@@ -1065,3 +1078,37 @@ def test_results_newest_first_with_their_parameters(configured, fake_anthropic):
     assert "Lista de partidas" in users[0].caption[0].value
     assert TRANSCRIPTION_1 in users[1].markdown[0].value
     assert "Tabla de tareas por fases" in users[1].caption[0].value
+
+
+# --------------------------------------------------------------------------- prompt version
+
+
+def test_version_chosen_in_the_form(configured, fake_anthropic):
+    client = fake_anthropic(streamed(ESTIMATION_1))
+    at = run_app()
+    form_select(at, "prompt_version").set_value("v2")
+    at = submit(at, TRANSCRIPTION_1)
+    (call,) = client.calls
+    assert call["messages"][0]["content"][0]["text"] == llm_service.build_system_prompt(
+        True, DEFAULT_PROMPT_PARAMETERS, "v2"
+    )
+    metrics = at.session_state["turns"][0]["reply"]["metrics"]
+    assert metrics["prompt_version"] == "v2"
+    assert "prompt v2" in at.chat_message[0].caption[0].value
+
+
+def test_preview_follows_the_version_and_the_type(configured, fake_anthropic):
+    client = fake_anthropic(streamed(ESTIMATION_1))
+    at = choose(run_app(), project_type="mobile_app")
+    at.button(key="form_preview").click().run()
+    assert client.calls == []
+    examples = [x for x in at.sidebar.expander if not x.label.startswith("Ver el prompt")]
+    mobile = select_examples("v3", ProjectType.MOBILE_APP)
+    assert [x.caption[0].value for x in examples] == [e.meeting_summary for e in mobile]
+    assert all(x.label.endswith("· App móvil") for x in examples)
+    assert "App móvil" in prompt_caption(at) and "prompt v3" in prompt_caption(at)
+
+    form_select(at, "prompt_version").set_value("v2")
+    at.button(key="form_preview").click().run()
+    examples = [x for x in at.sidebar.expander if not x.label.startswith("Ver el prompt")]
+    assert len(examples) == 7 and "prompt v2" in prompt_caption(at)

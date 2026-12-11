@@ -25,13 +25,19 @@ token is sent as a final `error` event with the same status code.
 from collections.abc import AsyncIterator
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
 from sse_starlette import EventSourceResponse, ServerSentEvent
 
 from app.config import Settings, describe_config_error, get_settings
 from app.logging_config import get_logger
+from app.prompts.loader import (
+    DEFAULT_PROMPT_VERSION,
+    UnknownPromptVersionError,
+    available_versions,
+    check_version,
+)
 from app.schemas.estimation import (
     ErrorResponse,
     EstimationRequest,
@@ -190,6 +196,28 @@ connection stops the estimation."""
 # --------------------------------------------------------------------------- routes
 
 
+def prompt_version_query(
+    prompt_version: str = Query(
+        default=DEFAULT_PROMPT_VERSION,
+        description=(
+            "Prompt version to render (session 4): any existing version, v1 (the pre-session-4 "
+            "prompt, which ignores the prompt parameters), v2 (follows them, with all the "
+            "examples) or v3 (the default: follows them, with the examples of the project type "
+            "only). GET /api/v1/config lists them. An unknown version is a 422."
+        ),
+        examples=["v3"],
+    ),
+) -> str:
+    """The `prompt_version` query parameter, validated before any LLM call (422 when invalid)."""
+    try:
+        return check_version(prompt_version)
+    except UnknownPromptVersionError as e:
+        known = ", ".join(available_versions())
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"{e} Available: {known}."
+        ) from e
+
+
 @router.post(
     "/estimate",
     response_model=EstimationResponse,
@@ -205,6 +233,7 @@ connection stops the estimation."""
 def estimate(
     request: EstimationRequest,
     settings: Settings = Depends(settings_dependency),
+    prompt_version: str = Depends(prompt_version_query),
 ) -> EstimationResponse:
     """Generate the estimation for the request's description and prompt parameters."""
     try:
@@ -212,6 +241,7 @@ def estimate(
             request.description,
             settings,
             parameters=request.parameters,
+            prompt_version=prompt_version,
             use_examples=request.use_examples,
             evaluate=request.evaluate,
             provider=request.provider,
@@ -244,6 +274,7 @@ def estimate(
 async def estimate_stream(
     request: EstimationRequest,
     settings: Settings = Depends(settings_dependency),
+    prompt_version: str = Depends(prompt_version_query),
 ) -> EventSourceResponse:
     """Stream the estimation for the request's description and prompt parameters."""
     try:
@@ -253,6 +284,7 @@ async def estimate_stream(
             request.description,
             settings,
             parameters=request.parameters,
+            prompt_version=prompt_version,
             use_examples=request.use_examples,
             evaluate=request.evaluate,
             provider=request.provider,

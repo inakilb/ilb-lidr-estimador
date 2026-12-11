@@ -390,7 +390,7 @@ def test_done_echoes_the_prompt_parameters(client_with, fake_anthropic):
     chosen = {"project_type": "website", "detail_level": "medium", "output_format": "phases_table"}
     _, found = stream(client_with(make_settings()), {"description": TRANSCRIPTION, **chosen})
     done = found[-1][1]
-    assert {k: done[k] for k in chosen} == chosen and done["prompt_version"] == "v2"
+    assert {k: done[k] for k in chosen} == chosen and done["prompt_version"] == "v3"
 
 
 def test_stream_requires_the_prompt_parameters(client_with, fake_llm):
@@ -401,3 +401,23 @@ def test_stream_requires_the_prompt_parameters(client_with, fake_llm):
         "output_format",
         "project_type",
     ]
+
+
+def test_stream_with_another_prompt_version(client_with, fake_anthropic):
+    client = fake_anthropic(FakeAnthropicStream(DELTAS))
+    _, found = stream(
+        client_with(make_settings()),
+        {**PARAMS, "description": TRANSCRIPTION},
+        params={"prompt_version": "v1"},
+    )
+    assert found[-1][1]["prompt_version"] == "v1"
+    assert "<transcription>" in client.calls[0]["messages"][1]["content"]
+
+
+def test_stream_rejects_an_unknown_prompt_version(client_with, fake_llm):
+    response, _ = stream(
+        client_with(make_settings()),
+        {**PARAMS, "description": TRANSCRIPTION},
+        params={"prompt_version": "v9"},
+    )
+    assert response.status_code == 422

@@ -1,5 +1,8 @@
 """Versioned prompt templates and their loader (spec: prompt-templates)."""
 
+import hashlib
+import re
+
 import pytest
 from jinja2 import FileSystemLoader, UndefinedError
 
@@ -8,10 +11,13 @@ from app.prompts.loader import (
     DEFAULT_PROMPT_VERSION,
     MalformedExamplesError,
     UnknownPromptVersionError,
+    available_versions,
     load_examples,
     render_estimation_prompt,
     render_system_prompt,
     render_user_message,
+    select_examples,
+    uses_parameters,
 )
 from app.schemas.estimation import EstimationRequest
 from app.schemas.parameters import (
@@ -22,7 +28,7 @@ from app.schemas.parameters import (
     PromptParameters,
 )
 from app.schemas.prompts import EstimationExample
-from helpers import REPO_ROOT
+from helpers import REPO_ROOT, events
 
 SNAPSHOTS = REPO_ROOT / "tests" / "fixtures" / "prompts" / "v1"
 V1 = REPO_ROOT / "app" / "prompts" / "estimation" / "v1"
@@ -151,8 +157,8 @@ def test_missing_variable_fails_loudly():
 # --------------------------------------------------------------------------- versions
 
 
-def test_default_version_is_v2():
-    assert DEFAULT_PROMPT_VERSION == "v2"
+def test_default_version_is_v3():
+    assert DEFAULT_PROMPT_VERSION == "v3"
 
 
 def test_unknown_version_rejected():
@@ -185,7 +191,7 @@ def test_examples_read_back_in_prompt_order():
     examples = load_examples("v1")
     assert len(examples) == 7
     assert all(isinstance(e, EstimationExample) for e in examples)
-    prompt = render_system_prompt(True)
+    prompt = render_system_prompt(True, version="v1")
     positions = [prompt.index(e.estimation) for e in examples]
     assert positions == sorted(positions)
     assert all(e.meeting_summary in prompt for e in examples)
@@ -193,7 +199,7 @@ def test_examples_read_back_in_prompt_order():
 
 def test_example_count_matches_the_blocks():
     text = (V1 / "examples.j2").read_text()
-    assert text.count('<example index="') == len(load_examples())
+    assert text.count('<example index="') == len(load_examples("v1"))
 
 
 def test_new_example_needs_no_template_change(prompts_dir):
@@ -291,3 +297,76 @@ def test_v1_unchanged_whatever_the_parameters(parameters):
     assert render_system_prompt(True, parameters, "v1") == snapshot("system_with_examples")
     assert render_system_prompt(False, parameters, "v1") == snapshot("system_without_examples")
     assert render_user_message(SAMPLE, "v1", parameters) == snapshot("user_message")
+
+
+# --------------------------------------------------------------------------- version v3
+
+V3 = REPO_ROOT / "app" / "prompts" / "estimation" / "v3"
+
+
+def test_versions_and_their_parameters():
+    assert available_versions() == ["v1", "v2", "v3"]
+    assert (uses_parameters("v1"), uses_parameters("v2"), uses_parameters("v3")) == (
+        False,
+        True,
+        True,
+    )
+    with pytest.raises(UnknownPromptVersionError):
+        uses_parameters("../v1")
+
+
+def test_v3_templates_render_the_selected_examples():
+    system = (V3 / "system.j2").read_text()
+    assert "{% for example in examples %}" in system and "{% include" not in system
+    assert {p.name for p in V3.iterdir()} >= {"system.j2", "user.j2", "examples.j2"}
+    assert render_user_message(SAMPLE, "v3").startswith("<project_description>")
+
+
+@pytest.mark.parametrize("project_type", list(ProjectType), ids=lambda t: t.value)
+def test_v3_includes_only_the_examples_of_the_type(project_type):
+    selected = select_examples("v3", project_type)
+    assert len(selected) >= 3 and {e.project_type for e in selected} == {project_type}
+    prompt = render_system_prompt(True, params(project_type=project_type.value), "v3")
+    for example in load_examples("v3"):
+        assert (example.meeting_summary in prompt) is (example.project_type is project_type)
+    numbers = [int(n) for n in re.findall(r'<example index="(\d+)">', prompt)]
+    assert numbers == list(range(1, len(selected) + 1))
+
+
+def test_v3_without_examples_has_no_reference_to_them():
+    prompt = render_system_prompt(False, params(project_type="mobile_app"), "v3")
+    assert "example" not in prompt.lower()
+
+
+def test_v1_and_v2_select_every_example():
+    assert select_examples("v2", ProjectType.MOBILE_APP) == load_examples("v2")
+    assert select_examples("v1", ProjectType.DATA_PIPELINE) == load_examples("v1")
+
+
+def test_unknown_project_type_in_examples_rejected(prompts_dir):
+    examples = (
+        '<examples>\n<example index="1" project_type="spaceship">\n<meeting_summary>\nX\n'
+        "</meeting_summary>\n<estimation>\nY\n</estimation>\n</example>\n</examples>"
+    )
+    add_version(prompts_dir, "v3", examples)
+    with pytest.raises(MalformedExamplesError, match="spaceship"):
+        load_examples("v3")
+
+
+# --------------------------------------------------------------------------- render log
+
+
+def test_render_is_logged_with_a_hash_and_never_the_text(caplog):
+    with caplog.at_level("DEBUG", logger="app.prompts.loader"):
+        system = render_system_prompt(True, params(project_type="ecommerce"), "v3")
+        message = render_user_message(SAMPLE, "v3")
+    rendered = events(caplog, "prompt_rendered")
+    assert [(e["version"], e["template"]) for e in rendered] == [
+        ("v3", "system.j2"),
+        ("v3", "user.j2"),
+    ]
+    assert rendered[0]["sha256"] == hashlib.sha256(system.encode()).hexdigest()[:16]
+    assert rendered[0]["chars"] == len(system) and rendered[0]["example_count"] == 3
+    assert rendered[1]["sha256"] == hashlib.sha256(message.encode()).hexdigest()[:16]
+    assert "example_count" not in rendered[1]
+    assert SAMPLE not in caplog.text and "Bodegas" not in caplog.text

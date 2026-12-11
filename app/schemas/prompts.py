@@ -7,10 +7,14 @@ tests). The examples themselves live only in the templates.
 
 from dataclasses import dataclass
 
+from app.schemas.parameters import ProjectType
+
 
 @dataclass(frozen=True)
 class EstimationExample:
-    """A past estimation: what the client asked for, and the estimation produced (Markdown)."""
+    """A past estimation: what the client asked for, and the estimation produced (Markdown).
+    `project_type` labels it in versions that select examples by type (v3); None otherwise."""
 
     meeting_summary: str
     estimation: str
+    project_type: ProjectType | None = None

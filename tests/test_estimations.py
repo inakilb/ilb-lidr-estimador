@@ -40,7 +40,7 @@ RESULT = EstimationResult(
     cache_read_input_tokens=6736,
     cache_creation_input_tokens=0,
     estimated_cost_usd=0.0049,
-    prompt_version="v2",
+    prompt_version="v3",
 )
 
 
@@ -62,6 +62,7 @@ def service(monkeypatch):
                 behavior,
                 use_examples=options.get("use_examples", True),
                 parameters=options.get("parameters", behavior.parameters),
+                prompt_version=options.get("prompt_version", behavior.prompt_version),
                 evaluation=evaluation,
             )
 
@@ -96,7 +97,7 @@ def test_success_returns_course_fields_and_extras(api_client, service):
         "cache",
         "fallback",
     }
-    assert body["prompt_version"] == "v2"
+    assert body["prompt_version"] == "v3"
     assert {k: body[k] for k in PARAMS} == PARAMS
     assert body["cache"] == {"status": "disabled"}
     assert body["fallback"] is None
@@ -262,7 +263,7 @@ def test_validation_of_a_non_estimation_answer(api_client, service):
         cache_read_input_tokens=0,
         cache_creation_input_tokens=0,
         estimated_cost_usd=0.0008,
-        prompt_version="v2",
+        prompt_version="v3",
     )
     service(refusal)
     response = api_client.post(URL, json={**PARAMS, "description": VALID_TRANSCRIPTION})
@@ -283,6 +284,7 @@ def test_options_default_to_current_behavior(api_client, service):
     body = api_client.post(URL, json={**PARAMS, "description": VALID_TRANSCRIPTION}).json()
     assert calls[0][2] == {
         "parameters": DEFAULT_PROMPT_PARAMETERS,
+        "prompt_version": "v3",
         "use_examples": True,
         "evaluate": True,
         "provider": None,
@@ -308,6 +310,7 @@ def test_options_are_passed_and_echoed(api_client, service):
     ).json()
     assert calls[0][2] == {
         "parameters": DEFAULT_PROMPT_PARAMETERS,
+        "prompt_version": "v3",
         "use_examples": False,
         "evaluate": False,
         "provider": "anthropic",
@@ -513,7 +516,7 @@ def test_parameters_passed_to_the_service_and_echoed(api_client, service):
     assert calls[0][2]["parameters"] == PromptParameters(
         ProjectType.ECOMMERCE, DetailLevel.SUMMARY, OutputFormat.NARRATIVE
     )
-    assert {k: body[k] for k in chosen} == chosen and body["prompt_version"] == "v2"
+    assert {k: body[k] for k in chosen} == chosen and body["prompt_version"] == "v3"
 
 
 def test_openapi_lists_the_prompt_parameters_as_required_enums(api_client):
@@ -533,3 +536,32 @@ def test_openapi_lists_the_prompt_parameters_as_required_enums(api_client):
     ]
     assert schemas["DetailLevel"]["enum"] == ["summary", "medium", "detailed"]
     assert schemas["OutputFormat"]["enum"] == ["phases_table", "line_items", "narrative"]
+
+
+# --------------------------------------------------------------------------- prompt version
+
+
+def test_prompt_version_query_passed_and_echoed(api_client, service):
+    calls = service()
+    body = api_client.post(
+        f"{URL}?prompt_version=v2", json={**PARAMS, "description": VALID_TRANSCRIPTION}
+    ).json()
+    assert calls[0][2]["prompt_version"] == "v2" and body["prompt_version"] == "v2"
+
+
+@pytest.mark.parametrize("version", ["v9", "../v1", "V3", "latest"])
+def test_unknown_prompt_version_rejected(api_client, service, version):
+    calls = service()
+    response = api_client.post(
+        URL,
+        params={"prompt_version": version},
+        json={**PARAMS, "description": VALID_TRANSCRIPTION},
+    )
+    assert response.status_code == 422 and "Available: v1, v2, v3" in response.json()["detail"]
+    assert calls == []
+
+
+def test_openapi_documents_the_prompt_version(api_client):
+    operation = api_client.get("/openapi.json").json()["paths"][URL]["post"]
+    [parameter] = [p for p in operation["parameters"] if p["name"] == "prompt_version"]
+    assert parameter["in"] == "query" and parameter["schema"]["default"] == "v3"

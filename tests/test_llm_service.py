@@ -14,7 +14,12 @@ import pytest
 from pydantic import SecretStr
 
 import app.services.llm_service as svc
-from app.prompts.loader import load_examples
+from app.prompts.loader import (
+    DEFAULT_PROMPT_VERSION,
+    UnknownPromptVersionError,
+    load_examples,
+    select_examples,
+)
 from app.schemas.parameters import (
     DEFAULT_PROMPT_PARAMETERS,
     DetailLevel,
@@ -61,10 +66,15 @@ TRANSCRIPTION = "Necesitamos una web corporativa con blog."
 # --------------------------------------------------------------------------- prompt
 
 
-def test_system_prompt_contains_every_example_verbatim():
+def test_system_prompt_contains_every_selected_example_verbatim():
     prompt = svc.build_system_prompt()
-    for example in load_examples():
+    selected = select_examples(DEFAULT_PROMPT_VERSION, DEFAULT_PROMPT_PARAMETERS.project_type)
+    assert len(selected) >= 3
+    for example in selected:
         assert example.meeting_summary in prompt and example.estimation in prompt
+    # v2 includes every example, whatever the project type.
+    v2 = svc.build_system_prompt(True, DEFAULT_PROMPT_PARAMETERS, "v2")
+    assert all(e.meeting_summary in v2 for e in load_examples("v2"))
 
 
 def test_system_prompt_requests_spanish_and_rules():
@@ -193,7 +203,7 @@ def test_openai_request_shape(fake_openai):
     assert call["model"] == "openai/gpt-4o-mini" and call["max_completion_tokens"] == 16000
     assert call["api_key"] == FAKE_OPENAI_KEY
     assert (call["timeout"], call["num_retries"]) == (60.0, 2)
-    assert call["prompt_cache_key"] == "estimador-cag-v2-web_saas-detailed-phases_table-examples"
+    assert call["prompt_cache_key"] == "estimador-cag-v3-web_saas-detailed-phases_table-examples"
     assert [m["role"] for m in call["messages"]] == ["system", "user"]
     assert call["messages"][0]["content"] == svc.build_system_prompt()
     assert not {"temperature", "top_p", "max_tokens", "reasoning_effort"} & set(call)
@@ -459,9 +469,9 @@ def test_openai_cache_key_per_prompt_variant(fake_openai):
     svc.generate_estimation(TRANSCRIPTION, make_openai_settings(), parameters=narrative)
     keys = [call["prompt_cache_key"] for call in client.calls]
     assert keys == [
-        "estimador-cag-v2-web_saas-detailed-phases_table-examples",
-        "estimador-cag-v2-web_saas-detailed-phases_table-no-examples",
-        "estimador-cag-v2-ecommerce-summary-narrative-examples",
+        "estimador-cag-v3-web_saas-detailed-phases_table-examples",
+        "estimador-cag-v3-web_saas-detailed-phases_table-no-examples",
+        "estimador-cag-v3-ecommerce-summary-narrative-examples",
     ]
 
 
@@ -1341,7 +1351,7 @@ def test_parameters_reach_the_prompt(fake_anthropic):
     system = client.calls[0]["messages"][0]["content"][0]["text"]
     assert system == svc.build_system_prompt(True, chosen)
     assert "data pipeline projects" in system and "Task breakdown format: line_items" in system
-    assert result.parameters == chosen and result.prompt_version == "v2"
+    assert result.parameters == chosen and result.prompt_version == "v3"
 
 
 @pytest.mark.parametrize("detail_level", [DetailLevel.MEDIUM, DetailLevel.DETAILED])
@@ -1381,3 +1391,32 @@ def test_default_parameters_when_not_given(fake_anthropic):
     fake_anthropic()
     result = svc.generate_estimation(TRANSCRIPTION, make_settings())
     assert result.parameters == DEFAULT_PROMPT_PARAMETERS and result.evaluation is not None
+
+
+# --------------------------------------------------------------------------- prompt version
+
+
+def test_v1_is_evaluated_whatever_the_parameters(fake_anthropic):
+    fake_anthropic()
+    narrative = PromptParameters(ProjectType.WEB_SAAS, DetailLevel.SUMMARY, OutputFormat.NARRATIVE)
+    result = svc.generate_estimation(
+        TRANSCRIPTION, make_settings(), parameters=narrative, prompt_version="v1"
+    )
+    assert result.prompt_version == "v1" and result.evaluation is not None
+
+
+def test_version_reaches_the_prompt_and_the_openai_key(fake_openai):
+    client = fake_openai()
+    svc.generate_estimation(TRANSCRIPTION, make_openai_settings(), prompt_version="v2")
+    call = client.calls[0]
+    assert call["messages"][0]["content"] == svc.build_system_prompt(
+        True, DEFAULT_PROMPT_PARAMETERS, "v2"
+    )
+    assert call["prompt_cache_key"] == "estimador-cag-v2-web_saas-detailed-phases_table-examples"
+
+
+def test_unknown_version_raises_before_any_call(fake_llm):
+    with pytest.raises(UnknownPromptVersionError, match="v9"):
+        svc.generate_estimation(TRANSCRIPTION, make_settings(), prompt_version="v9")
+    with pytest.raises(UnknownPromptVersionError):
+        svc.stream_estimation(TRANSCRIPTION, make_settings(), prompt_version="../v1")

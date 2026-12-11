@@ -242,3 +242,24 @@ def test_misconfigured_app_is_an_api_error(monkeypatch):
     with pytest.raises(ApiError) as error:
         client.config()
     assert error.value.status_code == 500 and "ANTHROPIC_API_KEY" in error.value.detail
+
+
+def test_prompt_version_sent_as_a_query_parameter():
+    seen: list[httpx.Request] = []
+    client = client_for(answering(text=sse(("done", DONE)), seen=seen))
+    stream = client.stream_estimation("texto", {"prompt_version": "v2", "model": None})
+    list(stream)
+    [request] = seen
+    assert request.url.params["prompt_version"] == "v2"
+    assert json.loads(request.content) == {"description": "texto"}
+
+
+def test_context_passes_the_prompt_version():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"system_prompts": {}, "examples": []})
+
+    client_for(handler).context({"prompt_version": "v1", "project_type": "website"})
+    assert dict(seen[0].url.params) == {"prompt_version": "v1", "project_type": "website"}

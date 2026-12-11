@@ -1,5 +1,6 @@
 """Structured logging (spec: structured-logging): format, levels, request ID, events, secrecy."""
 
+import hashlib
 import io
 import json
 import logging
@@ -42,6 +43,8 @@ GENERATED_KEYS = {
     "stop_reason",
     "use_examples",
     "prompt_version",
+    "system_prompt_sha256",
+    "example_count",
     "project_type",
     "detail_level",
     "output_format",
@@ -62,6 +65,8 @@ CANCELLED_KEYS = {
     "provider_request_id",
     "use_examples",
     "prompt_version",
+    "system_prompt_sha256",
+    "example_count",
     "project_type",
     "detail_level",
     "output_format",
@@ -497,3 +502,27 @@ def test_no_key_or_transcription_in_logs(api_client, fake_anthropic, monkeypatch
     assert FAKE_ANTHROPIC_KEY not in output
     assert "Zorzal-7781" not in output and TRANSCRIPTION not in output
     assert not re.search(r"sk-ant-[A-Za-z0-9_-]{8,}", output)
+
+
+def test_estimation_traceable_to_its_system_prompt(fake_anthropic, caplog):
+    client = fake_anthropic()
+    with caplog.at_level(logging.DEBUG, logger="app"):
+        svc.generate_estimation(TRANSCRIPTION, make_settings())
+        svc.generate_estimation(TRANSCRIPTION, make_settings(), prompt_version="v2")
+    sent = [call["messages"][0]["content"][0]["text"] for call in client.calls]
+    generated = events(caplog, "estimation_generated")
+    assert [g["system_prompt_sha256"] for g in generated] == [
+        hashlib.sha256(text.encode()).hexdigest()[:16] for text in sent
+    ]
+    assert [(g["prompt_version"], g["example_count"]) for g in generated] == [("v3", 3), ("v2", 7)]
+
+
+@pytest.mark.parametrize("version", ["v1", "v2", "v3"])
+def test_prompt_renders_name_only_the_requested_version(fake_anthropic, caplog, version):
+    # Every render of a request, the description check included, uses the request's version.
+    fake_anthropic()
+    with caplog.at_level(logging.DEBUG, logger="app"):
+        svc.generate_estimation(TRANSCRIPTION, make_settings(), prompt_version=version)
+    rendered = events(caplog, "prompt_rendered")
+    assert rendered
+    assert {r["version"] for r in rendered} == {version}
