@@ -99,7 +99,9 @@ def run_app() -> AppTest:
 
 
 def submit(at: AppTest, text: str) -> AppTest:
-    at.chat_input[0].set_value(text).run()
+    """Write `text` in the form's description and press "Estimar"."""
+    at.text_area(key="form_description").set_value(text)
+    at.button(key="form_estimate").click().run()
     assert not at.exception, at.exception
     return at
 
@@ -124,10 +126,10 @@ def test_app_file_at_repo_root():
 
 
 def test_renders_without_configuration():
-    # No .env and no key (the `isolated` fixture): the page still renders, chat empty.
+    # No .env and no key (the `isolated` fixture): the page still renders, no results.
     at = run_app()
     assert at.title[0].value == "Estimador de software (CAG)"
-    assert len(at.chat_input) == 1
+    assert len(at.text_area) == 1 and not at.chat_input
     assert len(at.chat_message) == 0
     assert not at.error
 
@@ -154,11 +156,11 @@ def test_second_transcription_is_independent(configured, fake_anthropic):
     client.result = streamed(ESTIMATION_2)
     at = submit(at, TRANSCRIPTION_2)
 
-    # Both exchanges stay on screen, in order.
+    # Both results stay on screen, newest first.
     assert [m.name for m in at.chat_message] == ["user", "assistant", "user", "assistant"]
     shown = [m.markdown[0].value for m in at.chat_message]
-    assert TRANSCRIPTION_1 in shown[0] and shown[1] == ESTIMATION_1
-    assert TRANSCRIPTION_2 in shown[2] and shown[3] == ESTIMATION_2
+    assert TRANSCRIPTION_2 in shown[0] and shown[1] == ESTIMATION_2
+    assert TRANSCRIPTION_1 in shown[2] and shown[3] == ESTIMATION_1
 
     # The second call carries only the second transcription.
     first, second = client.calls
@@ -224,11 +226,12 @@ def test_new_run_shows_unanswered_turn_as_interrupted(configured, fake_anthropic
     at.run()
     at = submit(at, TRANSCRIPTION_2)
 
+    # Newest first: the new estimation, then the unanswered turn with the note.
     assert [m.name for m in at.chat_message] == ["user", "assistant", "user", "assistant"]
-    assert TRANSCRIPTION_1 in at.chat_message[0].markdown[0].value
-    (warning,) = at.chat_message[1].warning
+    assert at.chat_message[1].markdown[0].value == ESTIMATION_2
+    assert TRANSCRIPTION_1 in at.chat_message[2].markdown[0].value
+    (warning,) = at.chat_message[3].warning
     assert "interrumpida" in warning.value
-    assert at.chat_message[3].markdown[0].value == ESTIMATION_2
 
 
 # --------------------------------------------------------------------------- validation
@@ -277,12 +280,12 @@ def test_upstream_error_keeps_the_chat_usable(configured, fake_anthropic, status
     if status_code == 400:
         assert "Vuelve a intentarlo" not in error.value
 
-    # The next transcription can be submitted and is estimated.
+    # The next transcription can be submitted and is estimated (shown first, newest first).
     client.result = streamed(ESTIMATION_2)
     at = submit(at, TRANSCRIPTION_2)
-    assert at.chat_message[3].markdown[0].value == ESTIMATION_2
+    assert at.chat_message[1].markdown[0].value == ESTIMATION_2
     # The earlier error is redrawn as an error after the rerun.
-    assert at.chat_message[1].error
+    assert at.chat_message[3].error
 
 
 def test_error_partway_discards_the_partial_text(configured, fake_anthropic):
@@ -399,7 +402,8 @@ def api_down(monkeypatch):
 
 def test_page_renders_with_the_api_down(api_down):
     at = run_app()
-    assert at.title[0].value == "Estimador de software (CAG)" and len(at.chat_input) == 1
+    assert at.title[0].value == "Estimador de software (CAG)" and len(at.text_area) == 1
+    assert at.button(key="form_estimate") and not at.main.selectbox  # no parameter selectors
     (warning,) = at.sidebar.warning
     assert "http://localhost:8000" in warning.value and "uv run uvicorn" in warning.value
     assert {t.label for t in at.sidebar.toggle} == {
@@ -844,8 +848,8 @@ def test_second_identical_message_comes_from_the_cache(with_cache, fake_anthropi
     at = submit(at, TRANSCRIPTION_1)
 
     assert len(client.calls) == 1
-    assert at.chat_message[3].markdown[0].value == ESTIMATION_1.strip()
-    assert any("Desde caché" in c.value for c in at.chat_message[3].caption)
+    assert at.chat_message[1].markdown[0].value == ESTIMATION_1.strip()  # newest first
+    assert any("Desde caché" in c.value for c in at.chat_message[1].caption)
     metrics = at.session_state["turns"][1]["reply"]["metrics"]
     assert metrics["cache_status"] == "hit" and metrics["estimated_cost_usd"] == 0.0
     assert metrics["saved_cost_usd"] > 0 and metrics["cached_at"]
@@ -932,21 +936,43 @@ def test_gemini_offered_and_used(monkeypatch, fake_gemini):
     assert "gemini" in sidebar_text(at)
 
 
-# --------------------------------------------------------------------------- prompt parameters
+# --------------------------------------------------------------------------- estimation form
+
+NARRATIVE = PromptParameters(ProjectType.ECOMMERCE, DetailLevel.SUMMARY, OutputFormat.NARRATIVE)
 
 
-def parameter_select(at: AppTest, name: str):
-    return at.sidebar.selectbox(key=f"opt_{name}")
+def form_select(at: AppTest, name: str):
+    return at.selectbox(key=f"form_{name}")
 
 
-def test_parameter_selectors_show_their_defaults(configured):
+def choose(at: AppTest, **values: str) -> AppTest:
+    for name, value in values.items():
+        form_select(at, name).set_value(value)
+    return at
+
+
+def prompt_caption(at: AppTest) -> str:
+    return next(c.value for c in at.sidebar.caption if c.value.startswith("Para:"))
+
+
+def test_form_on_first_load(configured):
     at = run_app()
-    assert parameter_select(at, "project_type").value == "web_saas"
-    assert parameter_select(at, "detail_level").value == "detailed"
-    assert parameter_select(at, "output_format").value == "phases_table"
-    assert parameter_select(at, "project_type").label == "Tipo de proyecto"
-    assert parameter_select(at, "output_format").format_func("narrative") == "Narrativo"
-    assert parameter_select(at, "project_type").options == [
+    assert not at.chat_input
+    assert at.text_area(key="form_description").label == "Descripción del proyecto"
+    assert at.text_area(key="form_description").value == ""
+    assert [s.label for s in at.main.selectbox] == [
+        "Tipo de proyecto",
+        "Nivel de detalle",
+        "Formato de salida",
+    ]
+    assert [
+        form_select(at, n).value for n in ("project_type", "detail_level", "output_format")
+    ] == [
+        "web_saas",
+        "detailed",
+        "phases_table",
+    ]
+    assert form_select(at, "project_type").options == [
         "App móvil",
         "SaaS web",
         "Herramienta interna",
@@ -954,28 +980,88 @@ def test_parameter_selectors_show_their_defaults(configured):
         "Web corporativa",
         "Tienda online",
     ]
+    assert at.button(key="form_estimate").label == "Estimar"
+    assert at.button(key="form_preview").label == "Ver prompt"
+    # The prompt parameters are in the form, not in the sidebar.
+    assert [s.label for s in at.sidebar.selectbox] == ["Proveedor", "Modelo"]
+    assert prompt_caption(at).startswith("Para: SaaS web · Detallado · Tabla de tareas por fases")
 
 
-def test_selected_parameters_reach_the_api_and_the_prompt(configured, fake_anthropic):
+def test_estimate_with_the_selected_parameters(configured, fake_anthropic):
     client = fake_anthropic(streamed(ESTIMATION_1))
-    at = run_app()
-    parameter_select(at, "project_type").set_value("ecommerce")
-    parameter_select(at, "detail_level").set_value("summary")
-    parameter_select(at, "output_format").set_value("narrative")
-    at.run()
-    chosen = PromptParameters(ProjectType.ECOMMERCE, DetailLevel.SUMMARY, OutputFormat.NARRATIVE)
+    at = choose(
+        run_app(), project_type="ecommerce", detail_level="summary", output_format="narrative"
+    )
+    at = submit(at, TRANSCRIPTION_1)
+
+    (call,) = client.calls
+    system = call["messages"][0]["content"][0]["text"]
+    assert system == llm_service.build_system_prompt(True, NARRATIVE)
+    assert TRANSCRIPTION_1 in user_message(call)
+    turn = at.session_state["turns"][0]
+    assert turn["parameters"] == {
+        "project_type": "ecommerce",
+        "detail_level": "summary",
+        "output_format": "narrative",
+    }
+    metrics = turn["reply"]["metrics"]
+    assert (metrics["project_type"], metrics["output_format"], metrics["prompt_version"]) == (
+        "ecommerce",
+        "narrative",
+        "v2",
+    )
+    # The text stays in the form, and the sidebar shows the prompt that was sent.
+    assert at.text_area(key="form_description").value == TRANSCRIPTION_1
+    (code,) = at.sidebar.code
+    assert code.value == system
+    assert "Tienda online · Resumen · Narrativo" in prompt_caption(at)
+    assert "Tienda online · Resumen · Narrativo" in at.chat_message[0].caption[0].value
+
+
+def test_preview_refreshes_the_prompt_without_estimating(configured, fake_anthropic):
+    client = fake_anthropic(streamed(ESTIMATION_1))
+    at = choose(run_app(), output_format="narrative")
+    at.text_area(key="form_description").set_value(TRANSCRIPTION_1)
+    at.button(key="form_preview").click().run()
+
+    assert not at.exception and client.calls == []
+    assert at.session_state["turns"] == [] and not at.chat_message
+    chosen = PromptParameters(ProjectType.WEB_SAAS, DetailLevel.DETAILED, OutputFormat.NARRATIVE)
     (code,) = at.sidebar.code
     assert code.value == llm_service.build_system_prompt(True, chosen)
+    assert "Narrativo" in prompt_caption(at)
 
+
+def test_sidebar_prompt_waits_for_a_submission(configured):
+    # Inside a form, a selector change does not rerun the app: the prompt keeps the last one.
+    at = run_app()
+    form_select(at, "output_format").set_value("narrative")
+    (code,) = at.sidebar.code
+    assert code.value == llm_service.build_system_prompt(True)
+
+
+def test_form_without_the_configuration_sends_the_defaults(configured, fake_anthropic, monkeypatch):
+    client = fake_anthropic(streamed(ESTIMATION_1))
+
+    def no_config(self):
+        raise api_client.ApiUnavailable(self.base_url)
+
+    monkeypatch.setattr(api_client.EstimatorClient, "config", no_config)
+    at = run_app()
+    assert not at.main.selectbox  # no parameter selectors
     at = submit(at, TRANSCRIPTION_1)
     (call,) = client.calls
-    assert call["messages"][0]["content"][0]["text"] == llm_service.build_system_prompt(
-        True, chosen
-    )
-    metrics = at.session_state["turns"][0]["reply"]["metrics"]
-    assert (metrics["project_type"], metrics["detail_level"], metrics["output_format"]) == (
-        "ecommerce",
-        "summary",
-        "narrative",
-    )
-    assert metrics["prompt_version"] == "v2" and metrics["evaluate"] is False
+    assert call["messages"][0]["content"][0]["text"] == llm_service.build_system_prompt(True)
+
+
+def test_results_newest_first_with_their_parameters(configured, fake_anthropic):
+    client = fake_anthropic(streamed(ESTIMATION_1))
+    at = submit(run_app(), TRANSCRIPTION_1)
+    client.result = streamed(ESTIMATION_2)
+    at = submit(choose(at, output_format="line_items"), TRANSCRIPTION_2)
+
+    users = [m for m in at.chat_message if m.name == "user"]
+    assert TRANSCRIPTION_2 in users[0].markdown[0].value
+    assert "Lista de partidas" in users[0].caption[0].value
+    assert TRANSCRIPTION_1 in users[1].markdown[0].value
+    assert "Tabla de tareas por fases" in users[1].caption[0].value

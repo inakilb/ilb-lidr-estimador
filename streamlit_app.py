@@ -49,19 +49,22 @@ log = get_logger("app.streamlit_app")
 
 TITLE = "Estimador de software (CAG)"
 DESCRIPTION = (
-    "Pega la transcripción (o el resumen) de una reunión con el cliente y recibirás una "
-    "estimación de software: desglose de tareas con horas y costes, total, equipo y duración. "
-    "Cada mensaje es una estimación independiente: el modelo no ve los mensajes anteriores."
+    "Pega la transcripción (o el resumen) de una reunión con el cliente, elige el tipo de "
+    "proyecto, el nivel de detalle y el formato, y pulsa «Estimar»: recibirás una estimación "
+    "de software con el desglose de tareas, horas, costes, equipo y duración. Cada estimación "
+    "es independiente: el modelo no ve las anteriores."
 )
-INPUT_PLACEHOLDER = "Pega aquí la transcripción de la reunión…"
+INPUT_PLACEHOLDER = "Pega aquí la transcripción de la reunión o la descripción del proyecto…"
+ESTIMATE_LABEL = "Estimar"
+PREVIEW_LABEL = "Ver prompt"
 PARTIAL_DISCARDED = "Se ha descartado la estimación parcial."
 NO_ESTIMATION_YET = "Todavía no hay ninguna estimación."
 LATEST_FAILED = (
     "La última llamada no produjo una estimación; se muestran las métricas de la anterior."
 )
 INTERRUPTED = (
-    "Estimación interrumpida: se envió otro mensaje (o se recargó la página) antes de que "
-    "terminara. Vuelve a enviar la transcripción si la necesitas."
+    "Estimación interrumpida: se envió otra estimación (o se recargó la página) antes de que "
+    "terminara. Vuelve a pulsar «Estimar» si la necesitas."
 )
 EXAMPLES_NOT_SENT = "Con las opciones actuales, los ejemplos no se envían al modelo."
 NO_PROVIDERS = "La API no tiene ningún proveedor disponible (ninguno con API key)."
@@ -373,9 +376,16 @@ def _render_turn(turn: Turn, index: int) -> None:
     a new message stops the old run, which only stops at its next Streamlit call, in its own
     thread, while this new run is already drawing the history. So the note is shown here
     rather than left to the old run (which still records a reply when it stops)."""
+    _render_user(turn)
+    _render_reply(turn["reply"] or _assistant("invalid", INTERRUPTED), turn["transcription"], index)
+
+
+def _render_user(turn: Turn) -> None:
+    """The submitted text, with the prompt parameters it was sent with."""
     with st.chat_message("user"):
         st.markdown(turn["transcription"])
-    _render_reply(turn["reply"] or _assistant("invalid", INTERRUPTED), turn["transcription"], index)
+        if turn.get("parameters"):
+            st.caption(parameters_caption(turn["parameters"]))
 
 
 def _options_caption(metrics: dict[str, Any]) -> str:
@@ -437,22 +447,76 @@ def render_metrics(box: Any, turns: list[Turn]) -> None:
             st.caption("Evaluación: sin evaluar")
 
 
-def _parameter_selector(name: str, options: dict[str, Any]) -> str:
-    """One prompt parameter's selector, its default selected (and restored when the value kept
-    in the session is no longer offered)."""
-    label, _ = PARAMETER_LABELS[name]
-    key = f"opt_{name}"
-    if st.session_state.get(key) not in options["values"]:
-        st.session_state[key] = options["default"]
-    return st.selectbox(
-        label, options["values"], key=key, format_func=lambda v: parameter_label(name, v)
-    )
+def _form_key(name: str) -> str:
+    return f"form_{name}"
+
+
+def form_parameters(config: dict[str, Any] | None) -> dict[str, str]:
+    """The prompt parameters of the form's last submission (Streamlit commits a form's values
+    to `st.session_state` when it is submitted, before the run starts), or the defaults /config
+    suggests before any submission. A value the API no longer offers falls back to its default;
+    without /config, the suggested defaults of DEFAULT_OPTIONS."""
+    parameters = {}
+    for name in PARAMETER_NAMES:
+        options = config["parameters"][name] if config is not None else None
+        default = options["default"] if options else DEFAULT_OPTIONS[name]
+        value = st.session_state.get(_form_key(name))
+        allowed = options["values"] if options else [default]
+        parameters[name] = value if value in allowed else default
+    return parameters
+
+
+def parameters_caption(parameters: dict[str, str | None]) -> str:
+    """Project type · detail level · output format, with their Spanish names."""
+    return " · ".join(parameter_label(name, parameters.get(name)) for name in PARAMETER_NAMES)
+
+
+def render_form(config: dict[str, Any] | None) -> tuple[str | None, str]:
+    """The estimation form (session 4): the description, the three prompt parameters and the
+    "Estimar" and "Ver prompt" buttons. Returns the pressed button ("estimate", "preview" or
+    None) and the description. The fields are kept after submitting (re-estimate the same text
+    with other parameters). Without /config, the selectors are left out (the defaults are sent).
+    """
+    with st.form("estimation_form", clear_on_submit=False):
+        description = st.text_area(
+            "Descripción del proyecto",
+            key="form_description",
+            height=200,
+            placeholder=INPUT_PLACEHOLDER,
+        )
+        if config is not None:
+            current = form_parameters(config)
+            columns = st.columns(len(PARAMETER_NAMES))
+            for column, name in zip(columns, PARAMETER_NAMES, strict=True):
+                values = config["parameters"][name]["values"]
+                key = _form_key(name)
+                if st.session_state.get(key) not in values:
+                    st.session_state[key] = current[name]
+                with column:
+                    st.selectbox(
+                        PARAMETER_LABELS[name][0],
+                        values,
+                        key=key,
+                        format_func=lambda v, name=name: parameter_label(name, v),
+                    )
+            st.caption(
+                f"El prompt (`{config['prompt_version']}`) se construye con estos parámetros. "
+                "«Ver prompt» lo muestra en el panel lateral sin estimar."
+            )
+        buttons = st.columns(2)
+        with buttons[0]:
+            estimate = st.form_submit_button(
+                ESTIMATE_LABEL, type="primary", key="form_estimate", width="stretch"
+            )
+        with buttons[1]:
+            preview = st.form_submit_button(PREVIEW_LABEL, key="form_preview", width="stretch")
+    action = "estimate" if estimate else "preview" if preview else None
+    return action, description or ""
 
 
 def render_options(config: dict[str, Any] | None, problem: str | None) -> Options:
-    """The "Opciones" sidebar section: the prompt parameters (project type, detail level, output
-    format), provider, model, examples, evaluation and cache for the next message, from the
-    API's `GET /api/v1/config`.
+    """The "Opciones" sidebar section: provider, model, examples, evaluation and cache for the
+    next estimation, from the API's `GET /api/v1/config`. The prompt parameters are in the form.
 
     The widgets are keyed, so their values live in `st.session_state` across reruns. Changing
     one reruns the script, which (like a new message) interrupts an estimation in progress.
@@ -461,14 +525,9 @@ def render_options(config: dict[str, Any] | None, problem: str | None) -> Option
     st.session_state.setdefault("opt_evaluate", True)
     st.session_state.setdefault("opt_use_cache", True)
     provider = model = None
-    parameters: dict[str, str | None] = dict.fromkeys(PARAMETER_NAMES)
     cache_enabled = False
     with st.sidebar:
         st.subheader("Opciones")
-        if config is not None:
-            for name in PARAMETER_NAMES:
-                parameters[name] = _parameter_selector(name, config["parameters"][name])
-            st.caption(f"Prompt `{config['prompt_version']}`: se construye con estos parámetros.")
         if config is not None and not config["providers"]:
             st.warning(NO_PROVIDERS)
         elif config is None:
@@ -529,9 +588,8 @@ def render_options(config: dict[str, Any] | None, problem: str | None) -> Option
         )
         if config is not None and config["providers"] and not cache_enabled:
             st.caption("Caché desactivada: define `REDIS_URL` en el `.env` de la API.")
-        st.caption("Se aplican al siguiente mensaje. Cámbialas antes de enviar, no durante.")
+        st.caption("Se aplican a la siguiente estimación. Cámbialas antes de estimar, no durante.")
     return {
-        **parameters,
         "provider": provider,
         "model": model,
         "use_examples": use_examples,
@@ -545,10 +603,15 @@ def _example_title(summary: str, limit: int = 60) -> str:
     return first if len(first) <= limit else first[: limit - 1].rstrip() + "…"
 
 
-def render_context(context: dict[str, Any] | None, use_examples: bool = True) -> None:
-    """The static sidebar sections, from the API's `GET /api/v1/context` (asked for the selected
-    prompt parameters): the system prompt the next message will send (it also follows the
-    examples option) and the CAG examples."""
+def render_context(
+    context: dict[str, Any] | None,
+    use_examples: bool = True,
+    parameters: dict[str, str] | None = None,
+) -> None:
+    """The static sidebar sections, from the API's `GET /api/v1/context` (asked for the prompt
+    parameters of the form's last submission): the system prompt for them (it also follows the
+    examples option) and the CAG examples. A form does not rerun the app until it is
+    submitted, so a caption names the parameters the prompt was built for."""
     with st.sidebar:
         st.subheader("System prompt")
         if context is None:
@@ -561,6 +624,11 @@ def render_context(context: dict[str, Any] | None, use_examples: bool = True) ->
         variant = "con ejemplos" if use_examples else "sin ejemplos"
         with st.expander(f"Ver el prompt, {variant} ({es_number(len(prompt))} caracteres)"):
             st.code(prompt, language=None, wrap_lines=True, height=400)
+        if parameters:
+            st.caption(
+                f"Para: {parameters_caption(parameters)}. Cambia los parámetros en el formulario "
+                "y pulsa «Ver prompt» o «Estimar» para actualizarlo."
+            )
 
         examples = context["examples"]
         st.subheader(f"Contexto CAG ({len(examples)} ejemplos)")
@@ -610,29 +678,36 @@ def render_session(box: Any, turns: list[Turn]) -> None:
         )
 
 
-def _chat(client: EstimatorClient | None, options: Options | None = None) -> None:
-    """The conversation: redraw the turns, then answer a new transcription if there is one."""
+def _chat(
+    client: EstimatorClient | None,
+    options: Options | None = None,
+    config: dict[str, Any] | None = None,
+) -> None:
+    """The page body: the form, then the results, newest first. A new estimation is streamed
+    into a container right below the form, filled after the earlier results are drawn, so they
+    stay visible while it streams."""
     if "turns" not in st.session_state:
         st.session_state.turns = []
-    for index, turn in enumerate(st.session_state.turns):
-        _render_turn(turn, index)
+    action, text = render_form(config)
+    new_box = st.container()
+    for index in reversed(range(len(st.session_state.turns))):
+        _render_turn(st.session_state.turns[index], index)
 
-    text = st.chat_input(INPUT_PLACEHOLDER)
-    if not text:
+    if action != "estimate":  # "Ver prompt" only refreshes the sidebar (already done)
         return
 
     created_at = datetime.now().astimezone()
-    turn: Turn = {"transcription": text, "reply": None}
+    parameters = form_parameters(config)
+    turn: Turn = {"transcription": text, "parameters": parameters, "reply": None}
     index = len(st.session_state.turns)
     st.session_state.turns.append(turn)
-    with st.chat_message("user"):
-        st.markdown(text)
-
     reply = None
     try:
-        with st.chat_message("assistant"):
-            reply = stream_reply(client, text, options, created_at)
-            _reply_footer(text, reply, index)
+        with new_box:
+            _render_user(turn)
+            with st.chat_message("assistant"):
+                reply = stream_reply(client, text, {**(options or {}), **parameters}, created_at)
+                _reply_footer(text, reply, index)
     finally:
         # Interrupted (Streamlit raises inside st.write_stream): record the note on this turn.
         turn["reply"] = reply or _assistant("invalid", INTERRUPTED)
@@ -654,11 +729,12 @@ def main() -> None:
         config, problem = _fetch(client, "config")
         options = render_options(config, problem)
         session_box = st.sidebar.container()
-        context, _ = _fetch(
-            client, "context", parameters={name: options[name] for name in PARAMETER_NAMES}
-        )
-        render_context(context, options["use_examples"])
-        _chat(client, options)
+        # The form is drawn later, in the page body, but its submitted values are already in
+        # st.session_state: the sidebar prompt follows the last submission.
+        parameters = form_parameters(config)
+        context, _ = _fetch(client, "context", parameters=parameters)
+        render_context(context, options["use_examples"], parameters)
+        _chat(client, options, config)
         render_metrics(metrics_box, st.session_state.turns)
         render_session(session_box, st.session_state.turns)
     finally:
