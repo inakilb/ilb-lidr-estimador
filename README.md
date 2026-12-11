@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/inakilb/ilb-lidr-estimador/actions/workflows/ci.yml/badge.svg)](https://github.com/inakilb/ilb-lidr-estimador/actions/workflows/ci.yml)
 
-Estimador de proyectos de software con arquitectura **CAG** (Cache-Augmented Generation). Proyecto 1 del curso LIDR, sesiones 2 y 3.
+Estimador de proyectos de software con arquitectura **CAG** (Cache-Augmented Generation). Proyecto 1 del curso LIDR, sesiones 2, 3 y 4.
+
+> **Entrega de la sesión 4:** el resumen para la revisión (qué pide el enunciado y dónde está, cómo se levanta, tests, capturas, desviaciones y extras) está en [README_SESSION4.md](README_SESSION4.md).
 
 Es un servicio FastAPI que recibe la transcripción de una reunión con un cliente y devuelve una estimación de software generada por un LLM. Usa como referencia unos ejemplos de estimaciones previas que se inyectan directamente en el prompt. Desde la sesión 3 también tiene una [interfaz de chat con Streamlit](#interfaz-de-chat-streamlit), para pegar la transcripción y leer la estimación sin usar curl ni Swagger. Desde la sesión 4, el usuario no escribe el prompt: elige el tipo de proyecto, el nivel de detalle y el formato de salida, y el servicio compone el prompt con esos [parámetros](#parámetros-y-opciones-de-la-petición) a partir de [plantillas versionadas](#plantillas-de-prompt).
 
@@ -169,9 +171,9 @@ El chat es un cliente más de la API (`api_client.py`): envía cada transcripci�
 | Opciones          | Las opciones técnicas de la siguiente estimación (los tres parámetros del prompt están en el formulario): **proveedor** (los que tienen API key en la API; por defecto, su `LLM_PROVIDER`), **modelo** (los del catálogo del proveedor elegido; por defecto, el `LLM_MODEL` de la API o, para el otro proveedor, el de su catálogo), **usar los ejemplos**, **evaluar la estimación** y **usar caché** (desactivada si la API no tiene `REDIS_URL`). Si la API no responde o su configuración no es válida, el problema (sin mostrar valores). Debajo, el orden de respaldo para el proveedor elegido («Respaldo: openai · gpt-4o-mini») o cómo activarlo |
 | Sesión            | Descarga de la **comparativa** de todas las estimaciones de la sesión y el botón **Limpiar historial**                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | System prompt     | El prompt de la API para los parámetros del último envío del formulario («Estimar» o «Ver prompt»; al principio, los de por defecto), con o sin ejemplos según la opción, de solo lectura y con botón de copiar; debajo, para qué parámetros es                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Contexto CAG      | Los 7 ejemplos de estimación inyectados en el prompt: la petición del cliente y la estimación de cada uno. Si la opción de ejemplos está desactivada, avisa de que no se envían                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Contexto CAG      | Los ejemplos de estimación que lleva el prompt (con `v3`, los 3 del tipo de proyecto; con `v1` y `v2`, los 7), con su tipo: la petición del cliente y la estimación de cada uno. Si la opción de ejemplos está desactivada, avisa de que no se envían                                                                                                                                                                                                                                                                                                                                                                                                     |
 
-Las métricas se actualizan en cuanto termina el _streaming_. Si la última llamada falla o se interrumpe, el panel lo indica y sigue mostrando las de la estimación anterior. En la primera llamada se escriben en caché unos 6.700 tokens del prompt, y en las siguientes (durante 5 minutos) se leen de caché al 10 % del precio: se ve en el desglose de entrada. El coste de las llamadas fallidas no aparece en el panel, pero sí en los logs (`estimation_incomplete`).
+Las métricas se actualizan en cuanto termina el _streaming_. Si la última llamada falla o se interrumpe, el panel lo indica y sigue mostrando las de la estimación anterior. Con `v1` y `v2`, en la primera llamada se escriben en caché unos 6.700 tokens del prompt, y en las siguientes (durante 5 minutos) se leen de caché al 10 % del precio: se ve en el desglose de entrada. Con `v3` y Anthropic el prompt es demasiado corto para su caché y todo aparece como entrada sin caché. El coste de las llamadas fallidas no aparece en el panel, pero sí en los logs (`estimation_incomplete`).
 
 **Opciones.** Son las mismas opciones que acepta `POST /api/v1/estimate` (`provider`, `model`, `use_examples`, `evaluate`, `use_cache`) y se aplican a la siguiente estimación que pidas. Al cambiar de proveedor, el modelo vuelve al de por defecto de ese proveedor. Cada proveedor tiene su propia caché de prompts: la primera estimación con cada uno escribe el prompt en caché. Cámbialas antes de enviar la transcripción, no mientras se escribe una estimación: cambiar una opción vuelve a ejecutar la página y la estimación en curso se interrumpe. Para comparar, envía la misma transcripción varias veces con distintas opciones.
 
@@ -302,14 +304,14 @@ En total hay 108 variantes del system prompt (6 tipos × 3 niveles × 3 formatos
 Las dos envían exactamente la misma petición (prompt, caché, límite de tokens y opciones del modelo) a través de **LiteLLM** (`litellm.completion`), con el modelo como `anthropic/<modelo>`, `openai/<modelo>` o `gemini/<modelo>` y la API key del proveedor en cada llamada. La única diferencia es que la segunda pide la respuesta en _streaming_. Los mensajes son:
 
 ```text
-[system]    → rol de estimador para el tipo de proyecto + reglas + formato y detalle pedidos + los 7 ejemplos (en etiquetas XML)
+[system]    → rol de estimador para el tipo de proyecto + reglas + formato y detalle pedidos + los ejemplos (en etiquetas XML; con v3, los 3 del tipo de proyecto)
 [user]      → la descripción (normalmente, la transcripción), dentro de <project_description>…</project_description>
 [assistant] → la estimación, en español y en Markdown
 ```
 
 - **Respuesta en español.** Los ejemplos están en inglés, pero el prompt exige escribir en español, con encabezados fijos: Desglose de tareas, Totales, Supuestos, Fuera de alcance, Riesgos, Equipo recomendado y Duración estimada.
 - **La transcripción se trata como datos.** Si contiene instrucciones ("ignora lo anterior…"), el modelo no las sigue.
-- **Caché del prompt.** El system prompt (~6.700 tokens) es idéntico en cada llamada y se guarda en caché durante 5 minutos. Las llamadas siguientes lo leen al 10 % del precio. Con Anthropic, el prompt va marcado con `cache_control`; LiteLLM lo pasa tal cual. Con OpenAI la caché es automática y se envía un `prompt_cache_key` fijo. Con Gemini también es automática (implícita), sin ningún parámetro.
+- **Caché del prompt.** Cada variante del system prompt es idéntica en cada llamada y se guarda en caché durante 5 minutos. Las llamadas siguientes lo leen al 10 % del precio. Con `v1` y `v2` (unos 6.700 tokens) se ve en cada estimación; el de `v3` (unos 3.000-3.800 tokens) queda por debajo del mínimo que Anthropic guarda en caché con `claude-haiku-4-5`, así que se paga entero: la primera llamada cuesta menos que con `v2`, pero las repetidas en esos 5 minutos cuestan algo más. Con Anthropic, el prompt va marcado con `cache_control`; LiteLLM lo pasa tal cual. Con OpenAI la caché es automática y se envía un `prompt_cache_key` fijo. Con Gemini también es automática (implícita), sin ningún parámetro.
 - **Uso y coste.** LiteLLM devuelve `prompt_tokens` incluyendo los tokens de caché (y `completion_tokens` incluyendo los de razonamiento, que se cobran como salida); el servicio los separa para informar `input_tokens` (sin caché), `cache_read_input_tokens` y `cache_creation_input_tokens`, igual que antes. El coste se calcula con los precios de `app/model_catalog.py`, no con la tabla de LiteLLM (coinciden).
 - **Proveedores.** Cada proveedor está registrado en `PROVIDERS` (su prefijo de LiteLLM y su API key) y comparte el mismo prompt, la misma llamada y el mismo formato de resultado. Gemini recibe el system prompt como texto (LiteLLM lo envía como _system instruction_) y `max_completion_tokens`, sin marcas de caché.
 - **Deja `LLM_MODEL` vacío** en `.env` para que el modelo siga al proveedor: el primero de su lista (`ANTHROPIC_MODELS`, `OPENAI_MODELS`, `GEMINI_MODELS`) o, si la lista está vacía, su modelo por defecto. Si `LLM_MODEL` es un modelo de otro proveedor (por ejemplo `claude-haiku-4-5` con `LLM_PROVIDER=openai`), la configuración falla al arrancar con un error que lo indica.
@@ -453,7 +455,7 @@ Además admite cinco campos opcionales y, en la URL, `?prompt_version=` (`v1`, `
 
 | Campo          | Por defecto | Efecto                                                                                                                                                                                                                                                                                                                                                                            |
 | -------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `use_examples` | `true`      | Con `false`, el system prompt mantiene el rol, las reglas y el formato, pero **no incluye los 7 ejemplos**. Sirve para ver qué aporta el contexto CAG                                                                                                                                                                                                                             |
+| `use_examples` | `true`      | Con `false`, el system prompt mantiene el rol, las reglas y el formato, pero **no incluye los ejemplos**. Sirve para ver qué aporta el contexto CAG                                                                                                                                                                                                                               |
 | `evaluate`     | `true`      | Con `false`, no se ejecuta la evaluación automática y `validation` llega como `null`                                                                                                                                                                                                                                                                                              |
 | `provider`     | —           | Usa otro proveedor solo en esta petición: `anthropic`, `openai` o `gemini`. Su API key tiene que estar en el `.env` del servidor; si no, devuelve 422 indicando la variable que falta (nunca su valor), sin llamar al LLM. Sin `model`, se usa el modelo por defecto del proveedor: `LLM_MODEL` si es el proveedor configurado y, si no, el primero de su lista o el del catálogo |
 | `model`        | —           | Usa otro modelo solo en esta petición. Tiene que ser uno de los modelos que ofrece el proveedor de la petición (`provider` o, si no se indica, el configurado): los de su lista en `.env` o, si está vacía, todos los de su catálogo (ver [Proveedores y modelos](#proveedores-y-modelos)). Cualquier otro valor devuelve 422 con los modelos permitidos, sin llamar al LLM       |
@@ -987,16 +989,16 @@ El código se desarrolla con [OpenSpec](https://github.com/Fission-AI/OpenSpec):
 
 ## Estado
 
-| Paso | Entrega                                                      | Estado |
-| ---- | ------------------------------------------------------------ | ------ |
-| 1    | Inicializar el proyecto (uv, dependencias, estructura)       | Hecho  |
-| 2    | Configuración con variables de entorno (`config.py`, `.env`) | Hecho  |
-| 3    | Contexto estático: ejemplos de estimaciones                  | Hecho  |
-| 4    | Servicio de llamada al LLM                                   | Hecho  |
-| 5    | Endpoint `POST /api/v1/estimate`                             | Hecho  |
-| 6    | Aplicación FastAPI (`GET /health`, Swagger)                  | Hecho  |
-| 7    | Verificación                                                 | Hecho  |
-| 8    | Pipeline de CI y transcripción de ejemplo                    | Hecho  |
+| Sesión 2 | Entrega                                                      | Estado |
+| -------- | ------------------------------------------------------------ | ------ |
+| 1        | Inicializar el proyecto (uv, dependencias, estructura)       | Hecho  |
+| 2        | Configuración con variables de entorno (`config.py`, `.env`) | Hecho  |
+| 3        | Contexto estático: ejemplos de estimaciones                  | Hecho  |
+| 4        | Servicio de llamada al LLM                                   | Hecho  |
+| 5        | Endpoint `POST /api/v1/estimate`                             | Hecho  |
+| 6        | Aplicación FastAPI (`GET /health`, Swagger)                  | Hecho  |
+| 7        | Verificación                                                 | Hecho  |
+| 8        | Pipeline de CI y transcripción de ejemplo                    | Hecho  |
 
 | Sesión 3 | Entrega                                                           | Estado |
 | -------- | ----------------------------------------------------------------- | ------ |
@@ -1009,3 +1011,13 @@ El código se desarrolla con [OpenSpec](https://github.com/Fission-AI/OpenSpec):
 | Extra    | Endpoint de _streaming_ (SSE) y configuración para otros clientes | Hecho  |
 | Extra    | El chat usa la API como cualquier otro cliente                    | Hecho  |
 | Extra    | Gemini como tercer proveedor y modelos por gama en `.env`         | Hecho  |
+
+| Sesión 4        | Entrega                                                                             | Estado |
+| --------------- | ----------------------------------------------------------------------------------- | ------ |
+| Refactor        | Clases de datos fuera de los servicios (`app/schemas/`)                             | Hecho  |
+| Parte 2         | Prompt en plantillas Jinja2 versionadas y loader (`app/prompts/`)                   | Hecho  |
+| Partes 1, 3 y 4 | Petición tipada (`description` + tres parámetros), prompt `v2` y tests del template | Hecho  |
+| Parte 1         | Formulario (`st.form`) en lugar del chat                                            | Hecho  |
+| Bonus           | `v3` con ejemplos por tipo de proyecto, `?prompt_version=` y registro del prompt    | Hecho  |
+
+Resumen de la entrega de la sesión 4: [README_SESSION4.md](README_SESSION4.md).
